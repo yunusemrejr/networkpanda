@@ -1049,6 +1049,9 @@ impl Analyzer {
         let key = FlowKey::new(proto, src, pkt.src_port, dst, pkt.dst_port);
         let existed = self.flows.contains_key(&key);
         if !existed {
+            if self.flows.len() >= MAX_FLOWS {
+                self.evict_oldest_flows();
+            }
             let (device_ip, peer_ip, direction) = self.select_device(src, dst);
             let peer_port = if peer_ip == src { pkt.src_port } else { pkt.dst_port };
             let id = self.next_flow_id;
@@ -1391,24 +1394,28 @@ impl Analyzer {
         }
     }
 
+    fn evict_oldest_flows(&mut self) {
+        let mut oldest: Vec<(f64, u64, FlowKey)> = self
+            .flows
+            .iter()
+            .map(|(k, f)| (f.last_ts, f.bytes, *k))
+            .collect();
+        oldest.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        let remove = self.flows.len().saturating_sub(FLOW_PRUNE_TARGET);
+        for (_, _, key) in oldest.into_iter().take(remove) {
+            self.flows.remove(&key);
+        }
+    }
+
     fn prune(&mut self, now: f64) {
         let flow_cutoff = now - 300.0;
         self.flows.retain(|_, f| f.last_ts >= flow_cutoff);
         if self.flows.len() > MAX_FLOWS {
-            let mut oldest: Vec<(f64, u64, FlowKey)> = self
-                .flows
-                .iter()
-                .map(|(k, f)| (f.last_ts, f.bytes, *k))
-                .collect();
-            oldest.sort_by(|a, b| {
-                a.0.partial_cmp(&b.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-            let remove = self.flows.len().saturating_sub(FLOW_PRUNE_TARGET);
-            for (_, _, key) in oldest.into_iter().take(remove) {
-                self.flows.remove(&key);
-            }
+            self.evict_oldest_flows();
         }
         let bucket_cutoff = now.floor() as i64 - 130;
         while let Some((&sec, _)) = self.global_buckets.iter().next() {
@@ -1481,17 +1488,21 @@ impl Analyzer {
     fn update_anomalies(&mut self, now: f64) {
         let window_start = now - 10.0;
         let ips: Vec<Ipv4Addr> = self.devices.keys().copied().collect();
+        let mut by_device: HashMap<Ipv4Addr, Vec<&FlowState>> = HashMap::new();
+        for flow in self.flows.values() {
+            by_device.entry(flow.device_ip).or_default().push(flow);
+        }
         for ip in ips {
             let mut dst_ips: HashSet<Ipv4Addr> = HashSet::new();
             let mut dst_ports: HashSet<u16> = HashSet::new();
             let mut new_flows = 0u32;
             let mut syn_only = 0u32;
             let mut flows_in_window = 0u32;
-            for flow in self.flows.values() {
-                if flow.own_scan {
-                    continue;
-                }
-                if flow.device_ip == ip && flow.last_ts >= window_start {
+            if let Some(flows) = by_device.get(&ip) {
+                for flow in flows {
+                    if flow.own_scan || flow.last_ts < window_start {
+                        continue;
+                    }
                     flows_in_window += 1;
                     dst_ips.insert(flow.peer_ip);
                     dst_ports.insert(flow.peer_port);
@@ -1552,6 +1563,10 @@ impl Analyzer {
 
     fn classify_devices(&mut self, now: f64) {
         let ips: Vec<Ipv4Addr> = self.devices.keys().copied().collect();
+        let mut by_device: HashMap<Ipv4Addr, Vec<&FlowState>> = HashMap::new();
+        for flow in self.flows.values() {
+            by_device.entry(flow.device_ip).or_default().push(flow);
+        }
         for ip in ips {
             let (dirty, due, is_gateway, is_local) = match self.devices.get(&ip) {
                 Some(d) => (
@@ -1575,23 +1590,22 @@ impl Analyzer {
             let packets: u64;
             let mut peers: HashSet<Ipv4Addr> = HashSet::new();
             let mut new_flows = 0u32;
-            for flow in self.flows.values() {
-                if flow.device_ip != ip {
-                    continue;
-                }
-                n_flows += 1;
-                peers.insert(flow.peer_ip);
-                if flow.last_ts >= now - 10.0 && flow.first_ts >= now - 10.0 {
-                    new_flows += 1;
-                }
-                if flow.dns_queries > 0 {
-                    dns_flows += 1;
-                }
-                if flow.class_label == "streaming" {
-                    streaming_flows += 1;
-                }
-                if matches!(flow.peer_port, 1883 | 8883 | 5683 | 5353 | 1900) {
-                    iot_flows += 1;
+            if let Some(flows) = by_device.get(&ip) {
+                for flow in flows {
+                    n_flows += 1;
+                    peers.insert(flow.peer_ip);
+                    if flow.last_ts >= now - 10.0 && flow.first_ts >= now - 10.0 {
+                        new_flows += 1;
+                    }
+                    if flow.dns_queries > 0 {
+                        dns_flows += 1;
+                    }
+                    if flow.class_label == "streaming" {
+                        streaming_flows += 1;
+                    }
+                    if matches!(flow.peer_port, 1883 | 8883 | 5683 | 5353 | 1900) {
+                        iot_flows += 1;
+                    }
                 }
             }
             {
@@ -1741,7 +1755,15 @@ impl Analyzer {
             });
         }
 
+        let mut by_device: HashMap<Ipv4Addr, Vec<&FlowState>> = HashMap::new();
+        for flow in self.flows.values() {
+            by_device.entry(flow.device_ip).or_default().push(flow);
+        }
         for dv in &dev_views {
+            let device_flows: &[&FlowState] = by_device
+                .get(&dv.ip)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
             // Exposure findings from discovered open ports.
             for &port in &dv.open_ports {
                 let (label, severity, meaning, advice) = match port {
@@ -1884,8 +1906,8 @@ impl Analyzer {
             // (cv, ia_count, ia_mean, avg_bytes, peer_ip, host_label)
             let mut strongest_beacon: Option<(f64, u32, f64, u64, Ipv4Addr, Option<String>)> = None;
             let mut weak_tls: Option<(u16, Ipv4Addr, Option<String>)> = None;
-            for flow in self.flows.values() {
-                if flow.own_scan || flow.device_ip != dv.ip || flow.last_ts < now - 180.0 {
+            for &flow in device_flows {
+                if flow.own_scan || flow.last_ts < now - 180.0 {
                     continue;
                 }
                 if flow.tls_version != 0 && flow.tls_version < 0x0303 {
@@ -2166,6 +2188,7 @@ impl Analyzer {
             }
         }
 
+        drop(by_device);
         // Merge with existing findings, keeping a short grace period for resolved ones.
         let mut merged: HashMap<String, Finding> = HashMap::new();
         for mut f in cand {
@@ -3007,6 +3030,28 @@ mod tests {
             .find(|d| d.ip == local)
             .expect("local device exists");
         assert_eq!(dev.bytes_up, 0, "own scan traffic is excluded from device totals");
+    }
+
+    #[test]
+    fn flow_table_stays_bounded_under_unique_flow_burst() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        for i in 0..(MAX_FLOWS as u32 + 400) {
+            let peer = Ipv4Addr::new(198, 51, 100 + ((i / 60000) % 200) as u8, (i % 250) as u8);
+            let mut p = syn(now + i as f64 * 0.00001, local, peer, 1024 + (i % 60000) as u16);
+            p.src_port = 1024 + (i % 60000) as u16;
+            p.dst_port = 443;
+            p.ts_ns = ((now + i as f64 * 0.00001) * 1e9) as u64;
+            // Vary the peer address so each packet opens a distinct flow.
+            a.on_packet(&p);
+        }
+        let snap = a.snapshot();
+        assert!(
+            snap.totals.flows_active <= MAX_FLOWS as u32,
+            "active flow table grew past cap: {}",
+            snap.totals.flows_active
+        );
     }
 
     #[test]
