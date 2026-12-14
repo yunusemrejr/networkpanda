@@ -1,0 +1,337 @@
+//! networkpanda command line entry point.
+
+use np_app::backend::EngineBackend;
+use np_app::gui::{self, Backend, GuiOptions, View};
+use np_app::preview::PreviewBackend;
+use np_core::scanner::{self, ScanOptions};
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const USAGE: &str = "\
+NETWORKPANDA — network intelligence console
+
+USAGE:
+    ./run.sh [OPTIONS]
+    networkpanda [OPTIONS]
+
+MODES:
+    (default)             Live capture on the active interface
+    --demo                Simulated network for exploring without capture
+    --replay <FILE.pcap>  Analyze a saved capture file
+
+OPTIONS:
+    --iface <NAME>        Capture interface (default: auto)
+    --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
+    --view <NAME|0-4>     Start view: overview, devices, traffic, threats, network
+    --device <IP>         Select this device at startup
+    --query <TEXT>        Pre-fill the device/traffic search
+    --screenshot <PNG>    Save one frame to PNG and exit
+    --delay-ms <MS>       Screenshot settle delay (default 1200)
+    --seconds <N>         Live capture duration for --json headless runs
+    --json                Print JSON report (use with --replay, --scan-only or --seconds)
+    --scan-only           Run one LAN scan, print the result and exit
+    --seed <N>            Deterministic engine seed
+    -h, --help            Show this help
+    -V, --version         Show version
+
+KEYS:
+    1-5 views   S scan network   / search   Esc clear filter
+";
+
+struct Cli {
+    demo: bool,
+    replay: Option<PathBuf>,
+    iface: Option<String>,
+    view: Option<usize>,
+    device: Option<Ipv4Addr>,
+    query: Option<String>,
+    screenshot: Option<PathBuf>,
+    delay_ms: u64,
+    seconds: Option<f64>,
+    json: bool,
+    scan_only: bool,
+    cidrs: Vec<String>,
+    seed: u32,
+    help: bool,
+    version: bool,
+}
+
+impl Default for Cli {
+    fn default() -> Self {
+        Self {
+            demo: false,
+            replay: None,
+            iface: None,
+            view: None,
+            device: None,
+            query: None,
+            screenshot: None,
+            delay_ms: 1200,
+            seconds: None,
+            json: false,
+            scan_only: false,
+            cidrs: Vec::new(),
+            seed: 20_240_607,
+            help: false,
+            version: false,
+        }
+    }
+}
+
+fn parse_args() -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0usize;
+    fn take_value(args: &[String], i: &mut usize, name: &str) -> Result<String, String> {
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .ok_or_else(|| format!("{name} needs a value"))
+    }
+    while i < args.len() {
+        let raw = args[i].clone();
+        let (name, inline) = match raw.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
+            _ => (raw.clone(), None),
+        };
+        macro_rules! value {
+            () => {
+                match &inline {
+                    Some(v) => v.clone(),
+                    None => take_value(&args, &mut i, &name)?,
+                }
+            };
+        }
+        match name.as_str() {
+            "-h" | "--help" => cli.help = true,
+            "-V" | "--version" => cli.version = true,
+            "--demo" => cli.demo = true,
+            "--json" => cli.json = true,
+            "--scan-only" => cli.scan_only = true,
+            "--replay" => cli.replay = Some(PathBuf::from(value!())),
+            "--iface" => cli.iface = Some(value!()),
+            "--cidr" => cli.cidrs.push(value!()),
+            "--view" => {
+                let v = value!();
+                cli.view = Some(
+                    View::from_name(&v)
+                        .ok_or_else(|| format!("unknown view '{v}'"))?
+                        .index(),
+                );
+            }
+            "--device" => {
+                let v = value!();
+                cli.device = Some(
+                    v.parse::<Ipv4Addr>()
+                        .map_err(|_| format!("invalid device IP '{v}'"))?,
+                );
+            }
+            "--query" => cli.query = Some(value!()),
+            "--screenshot" => cli.screenshot = Some(PathBuf::from(value!())),
+            "--delay-ms" => {
+                let v = value!();
+                cli.delay_ms = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --delay-ms value '{v}'"))?;
+            }
+            "--seconds" => {
+                let v = value!();
+                cli.seconds = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("invalid --seconds value '{v}'"))?
+                        .clamp(0.2, 3600.0),
+                );
+            }
+            "--seed" => {
+                let v = value!();
+                cli.seed = v
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --seed '{v}'"))?;
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+        i += 1;
+    }
+    Ok(cli)
+}
+
+fn run_scan_only(cli: &Cli) -> i32 {
+    let opts = ScanOptions {
+        extra_cidrs: cli.cidrs.clone(),
+        ..ScanOptions::default()
+    };
+    let report = scanner::scan(&opts);
+    if cli.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("networkpanda: failed to encode scan report: {e}");
+                return 1;
+            }
+        }
+    } else {
+        println!(
+            "scan: {} hosts in {} ms on {}",
+            report.hosts.len(),
+            report.duration_ms,
+            if report.subnets.is_empty() {
+                "—".to_owned()
+            } else {
+                report
+                    .subnets
+                    .iter()
+                    .map(|s| s.cidr.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        );
+        for h in &report.hosts {
+            let name = h
+                .hostname
+                .clone()
+                .or_else(|| h.vendor.clone())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let ports = if h.open_ports.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ports {}",
+                    h.open_ports
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            };
+            println!("  {:<15} {}{}", h.ip, name, ports);
+        }
+        for note in &report.notes {
+            println!("  note: {note}");
+        }
+    }
+    0
+}
+
+fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
+    let backend = match EngineBackend::replay(path, cli.cidrs.clone(), cli.seed) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    };
+    if !backend.wait_for_capture(Duration::from_secs(60)) {
+        eprintln!("networkpanda: replay timed out");
+        return 1;
+    }
+    let snap = backend.snapshot();
+    if let Some(err) = &snap.capture.error {
+        eprintln!("networkpanda: {err}");
+        return 1;
+    }
+    match serde_json::to_string_pretty(&snap) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("networkpanda: failed to encode report: {e}");
+            1
+        }
+    }
+}
+
+fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
+    let backend = match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    };
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    let snap = backend.snapshot();
+    if let Some(err) = &snap.capture.error {
+        eprintln!("networkpanda: {err}");
+        return 1;
+    }
+    match serde_json::to_string_pretty(&snap) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("networkpanda: failed to encode report: {e}");
+            1
+        }
+    }
+}
+
+fn main() {
+    let cli = match parse_args() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("networkpanda: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if cli.help {
+        print!("{USAGE}");
+        return;
+    }
+    if cli.version {
+        println!("networkpanda {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if cli.scan_only {
+        std::process::exit(run_scan_only(&cli));
+    }
+
+    let headless_json =
+        cli.json && (cli.replay.is_some() || cli.seconds.is_some()) && cli.screenshot.is_none();
+    if headless_json {
+        if let Some(path) = cli.replay.clone() {
+            std::process::exit(run_replay_json(&cli, path));
+        }
+        if let Some(secs) = cli.seconds {
+            std::process::exit(run_live_json(&cli, secs));
+        }
+    }
+    if cli.json && cli.replay.is_none() && cli.seconds.is_none() {
+        eprintln!("networkpanda: --json needs --replay FILE, --scan-only or --seconds N");
+        std::process::exit(2);
+    }
+
+    let backend: Box<dyn Backend> = if cli.demo {
+        Box::new(PreviewBackend::new())
+    } else if let Some(path) = cli.replay.clone() {
+        match EngineBackend::replay(path, cli.cidrs.clone(), cli.seed) {
+            Ok(b) => Box::new(b),
+            Err(e) => {
+                eprintln!("networkpanda: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
+            Ok(b) => Box::new(b),
+            Err(e) => {
+                eprintln!("networkpanda: {e} — falling back to demo mode");
+                Box::new(PreviewBackend::new())
+            }
+        }
+    };
+
+    let options = GuiOptions {
+        start_view: cli.view,
+        screenshot: cli.screenshot,
+        screenshot_delay_ms: cli.delay_ms,
+        initial_device: cli.device,
+        initial_query: cli.query,
+    };
+    if let Err(e) = gui::run_gui(backend, options) {
+        eprintln!("networkpanda: GUI failed: {e}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/np-core", "crates/np-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Yunus Emre Vurgun"]
+repository = "https://github.com/yunusemrejr/networkpanda"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
