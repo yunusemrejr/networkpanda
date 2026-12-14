@@ -1,8 +1,7 @@
 use crate::gui::views::status_dot;
 use crate::gui::{theme, widgets as w, UiState};
 use eframe::egui::{
-    self, Align, Align2, Color32, Layout, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder,
-    Vec2,
+    self, Align, Align2, Color32, Layout, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use np_core::model::{Finding, Snapshot};
 
@@ -110,10 +109,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for f in &sorted {
-                                let (row, resp) = ui.allocate_exact_size(
-                                    Vec2::new(row_w, row_h),
-                                    Sense::click(),
-                                );
+                                let (row, resp) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
                                 if row.bottom() < l_content.top() - row_h
                                     || row.top() > l_content.bottom() + row_h
                                 {
@@ -124,12 +121,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     list_painter.rect_filled(
                                         row,
                                         egui::CornerRadius::ZERO,
-                                        theme::alpha(theme::DEEP, 170),
+                                        theme::alpha(theme::CYAN, 18),
                                     );
-                                    list_painter.rect_filled(
-                                        Rect::from_min_size(row.min, Vec2::new(2.5, row.height())),
+                                    list_painter.rect_stroke(
+                                        row,
                                         egui::CornerRadius::ZERO,
-                                        theme::CYAN,
+                                        egui::Stroke::new(1.0, theme::alpha(theme::CYAN, 80)),
+                                        egui::StrokeKind::Inside,
                                     );
                                 } else if resp.hovered() {
                                     list_painter.rect_filled(
@@ -140,7 +138,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 }
                                 let sev_col = theme::severity_color(f.severity);
                                 let sev_font = theme::sans_md(10.5);
-                                let sev_w = w::measure(&list_painter, f.severity.label(), &sev_font);
+                                let sev_w =
+                                    w::measure(&list_painter, f.severity.label(), &sev_font);
                                 list_painter.text(
                                     Pos2::new(row.left() + 12.0, row.top() + 10.0),
                                     Align2::LEFT_CENTER,
@@ -171,7 +170,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 list_painter.text(
                                     Pos2::new(row.left() + 12.0, row.top() + 30.0),
                                     Align2::LEFT_TOP,
-                                    w::fit_text(&list_painter, &f.title, &theme::sans_sb(12.0), title_max),
+                                    w::fit_text(
+                                        &list_painter,
+                                        &f.title,
+                                        &theme::sans_sb(12.0),
+                                        title_max,
+                                    ),
                                     theme::sans_sb(12.0),
                                     theme::TEXT,
                                 );
@@ -183,7 +187,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 list_painter.text(
                                     Pos2::new(row.left() + 12.0, row.top() + 48.0),
                                     Align2::LEFT_TOP,
-                                    w::fit_text(&list_painter, &detail, &theme::sans(11.0), title_max),
+                                    w::fit_text(
+                                        &list_painter,
+                                        &detail,
+                                        &theme::sans(11.0),
+                                        title_max,
+                                    ),
                                     theme::sans(11.0),
                                     theme::DIM,
                                 );
@@ -329,16 +338,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             }
             y += 30.0;
 
-            let title_font = theme::display(23.0);
-            let title = w::fit_text(&painter, &f.title, &title_font, width);
-            painter.text(
-                Pos2::new(left, y),
-                Align2::LEFT_TOP,
-                title,
-                title_font,
-                theme::TEXT,
-            );
-            y += 38.0;
+            let title_galley =
+                w::layout_wrapped(&painter, &f.title, theme::display(22.0), theme::TEXT, width);
+            let title_h = title_galley.size().y;
+            painter.galley(Pos2::new(left, y), title_galley, theme::TEXT);
+            y += title_h + 12.0;
 
             let mut dev_txt = String::new();
             if !f.device_name.is_empty() {
@@ -405,7 +409,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             );
             y += 18.0;
 
-            w::caption(&painter, Pos2::new(left, y), "What we observed", theme::FAINT);
+            w::caption(
+                &painter,
+                Pos2::new(left, y),
+                "What we observed",
+                theme::FAINT,
+            );
             y += 19.0;
             y += draw_wrapped(
                 &painter,
@@ -439,17 +448,25 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     &f.advice,
                     theme::sans(12.5),
                     theme::TEXT,
-                    width - 16.0,
+                    width - 34.0,
                 );
                 let gh = galley.size().y;
                 if y + gh < d_content.bottom() + 2.0 {
                     painter.rect_filled(
-                        Rect::from_min_size(Pos2::new(left, y - 1.0), Vec2::new(3.0, gh + 2.0)),
+                        Rect::from_min_size(Pos2::new(left, y - 4.0), Vec2::new(width, gh + 16.0)),
+                        egui::CornerRadius::ZERO,
+                        theme::alpha(sev_col, 14),
+                    );
+                    painter.rect_filled(
+                        Rect::from_center_size(
+                            Pos2::new(left + 12.0, y + 6.0),
+                            Vec2::new(5.0, 5.0),
+                        ),
                         egui::CornerRadius::ZERO,
                         sev_col,
                     );
-                    painter.galley(Pos2::new(left + 14.0, y), galley, theme::TEXT);
-                    y += gh + 22.0;
+                    painter.galley(Pos2::new(left + 24.0, y + 2.0), galley, theme::TEXT);
+                    y += gh + 26.0;
                 }
             }
 

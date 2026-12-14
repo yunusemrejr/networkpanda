@@ -1,8 +1,6 @@
 use crate::gui::views::{search_box, status_dot};
 use crate::gui::{theme, widgets as w, UiState};
-use eframe::egui::{
-    self, Align, Align2, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align, Align2, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 use np_core::model::{RiskLevel, Snapshot};
 
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
@@ -96,12 +94,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Pos2::new(l_content.left(), l_content.top() + 33.0),
             Vec2::new(l_content.width(), 23.0),
         );
-        let counts = |lvl: RiskLevel| {
-            snap.devices
-                .iter()
-                .filter(|d| d.risk_level == lvl)
-                .count()
-        };
+        let counts = |lvl: RiskLevel| snap.devices.iter().filter(|d| d.risk_level == lvl).count();
         let mut chosen: Option<Option<RiskLevel>> = None;
         let selected = state.device_filter;
         ui.scope_builder(
@@ -150,10 +143,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         }
 
         let list_top = l_content.top() + 62.0;
-        let list_rect = Rect::from_min_max(
-            Pos2::new(l_content.left(), list_top),
-            l_content.max,
-        );
+        let list_rect = Rect::from_min_max(Pos2::new(l_content.left(), list_top), l_content.max);
         if list_rect.height() > 20.0 {
             if filtered.is_empty() {
                 let msg = if snap.devices.is_empty() {
@@ -204,12 +194,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                         list_painter.rect_filled(
                                             row,
                                             egui::CornerRadius::ZERO,
-                                            theme::alpha(theme::DEEP, 170),
+                                            theme::alpha(theme::CYAN, 18),
                                         );
-                                        list_painter.rect_filled(
-                                            Rect::from_min_size(row.min, Vec2::new(2.5, row.height())),
+                                        list_painter.rect_stroke(
+                                            row,
                                             egui::CornerRadius::ZERO,
-                                            theme::CYAN,
+                                            egui::Stroke::new(1.0, theme::alpha(theme::CYAN, 80)),
+                                            egui::StrokeKind::Inside,
                                         );
                                     } else if resp.hovered() {
                                         list_painter.rect_filled(
@@ -284,7 +275,10 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                         };
                                         format!("online · {}", flows)
                                     } else {
-                                        format!("offline · seen {}", w::age_from(d.last_seen, snap.now))
+                                        format!(
+                                            "offline · seen {}",
+                                            w::age_from(d.last_seen, snap.now)
+                                        )
                                     };
                                     list_painter.text(
                                         Pos2::new(row.left() + 23.0, row.top() + 44.0),
@@ -317,7 +311,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         .selected_device
         .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip));
     let Some(d) = selected else {
-        let content = w::panel_with_header(&painter, detail, "Device", Some("no selection"), theme::BORDER);
+        let content = w::panel_with_header(
+            &painter,
+            detail,
+            "Device",
+            Some("no selection"),
+            theme::BORDER,
+        );
         let c = content.center();
         painter.text(
             Pos2::new(c.x, c.y - 12.0),
@@ -349,7 +349,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     } else {
         d.device_type.clone()
     };
-    let d_content = w::panel_with_header(&painter, detail, "Device", Some(&type_label), theme::BORDER);
+    let d_content =
+        w::panel_with_header(&painter, detail, "Device", Some(&type_label), theme::BORDER);
     if d_content.width() < 160.0 || d_content.height() < 120.0 {
         return;
     }
@@ -407,11 +408,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         }
     }
     if hw_line.is_empty() {
-        hw_line = format!("discovered by {}", if d.discovered_by.is_empty() {
-            "—".to_owned()
-        } else {
-            d.discovered_by.join(", ")
-        });
+        hw_line = format!(
+            "discovered by {}",
+            if d.discovered_by.is_empty() {
+                "—".to_owned()
+            } else {
+                d.discovered_by.join(", ")
+            }
+        );
     }
     painter.text(
         Pos2::new(left, top + 49.0),
@@ -496,19 +500,26 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         if cx + cw > right {
             break;
         }
-        w::paint_chip(&painter, Pos2::new(cx, chip_y - 8.5), label, *col, false, None);
+        w::paint_chip(
+            &painter,
+            Pos2::new(cx, chip_y - 8.5),
+            label,
+            *col,
+            false,
+            None,
+        );
         cx += cw + 22.0;
     }
 
     // Active finding strip (if any)
     let mut y = top + 106.0;
     let has_finding = d.risk_level != RiskLevel::Ok
-        && d.top_finding.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+        && d.top_finding
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
     if has_finding {
-        let strip = Rect::from_min_size(
-            Pos2::new(left, y),
-            Vec2::new(d_content.width(), 24.0),
-        );
+        let strip = Rect::from_min_size(Pos2::new(left, y), Vec2::new(d_content.width(), 24.0));
         let sev_finding = snap
             .findings
             .iter()
@@ -517,8 +528,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         let sev_col = sev_finding
             .map(|f| theme::severity_color(f.severity))
             .unwrap_or(risk_col);
+        painter.rect_filled(strip, egui::CornerRadius::ZERO, theme::alpha(sev_col, 16));
         painter.rect_filled(
-            Rect::from_min_size(strip.min, Vec2::new(2.5, strip.height())),
+            Rect::from_center_size(
+                Pos2::new(strip.left() + 12.0, strip.center().y),
+                Vec2::new(5.0, 5.0),
+            ),
             egui::CornerRadius::ZERO,
             sev_col,
         );
@@ -527,7 +542,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             .unwrap_or_else(|| "Finding".to_owned());
         let chip_w = w::paint_chip(
             &painter,
-            Pos2::new(strip.left() + 11.0, strip.center().y - 8.0),
+            Pos2::new(strip.left() + 22.0, strip.center().y - 8.0),
             &label,
             sev_col,
             true,
@@ -535,9 +550,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         );
         let msg = d.top_finding.clone().unwrap_or_default();
         painter.text(
-            Pos2::new(strip.left() + chip_w + 21.0, strip.center().y),
+            Pos2::new(strip.left() + chip_w + 32.0, strip.center().y),
             Align2::LEFT_CENTER,
-            w::fit_text(&painter, &msg, &theme::sans_md(11.5), strip.width() - chip_w - 34.0),
+            w::fit_text(
+                &painter,
+                &msg,
+                &theme::sans_md(11.5),
+                strip.width() - chip_w - 44.0,
+            ),
             theme::sans_md(11.5),
             theme::TEXT,
         );
@@ -596,7 +616,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             .filter(|f| f.src_ip == d.ip || f.dst_ip == d.ip)
             .collect();
         flows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
-        w::caption(&painter, Pos2::new(left, flows_top), "Top flows", theme::DIM);
+        w::caption(
+            &painter,
+            Pos2::new(left, flows_top),
+            "Top flows",
+            theme::DIM,
+        );
         let count_txt = format!("{} flows", flows.len());
         let cw = w::measure(&painter, &count_txt, &theme::sans(10.5));
         painter.text(
@@ -629,7 +654,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         );
         let rows_top = cols_y + 19.0;
         let row_h = 28.0;
-        let reserve = if d_content.height() >= 460.0 { 112.0 } else { 0.0 };
+        let reserve = if d_content.height() >= 460.0 {
+            112.0
+        } else {
+            0.0
+        };
         let rows_bottom = d_content.bottom() - reserve;
         let max_rows = ((rows_bottom - rows_top) / row_h).floor().max(0.0) as usize;
         if flows.is_empty() {
@@ -729,7 +758,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             let col_l = left;
             let col_r = left + col_w + col_gap;
 
-            w::caption(&painter, Pos2::new(col_l, sec_top), "Ports & services", theme::DIM);
+            w::caption(
+                &painter,
+                Pos2::new(col_l, sec_top),
+                "Ports & services",
+                theme::DIM,
+            );
             let ports = if d.open_ports.is_empty() {
                 "none".to_owned()
             } else {
@@ -775,7 +809,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 );
             }
 
-            w::caption(&painter, Pos2::new(col_r, sec_top), "Identity evidence", theme::DIM);
+            w::caption(
+                &painter,
+                Pos2::new(col_r, sec_top),
+                "Identity evidence",
+                theme::DIM,
+            );
             if d.evidence.is_empty() {
                 let fallback = format!(
                     "{} ({:.0}% confidence)",
@@ -795,7 +834,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     if ly + 14.0 > d_content.bottom() {
                         break;
                     }
-                    status_dot(&painter, Pos2::new(col_r + 3.0, ly + 6.0), theme::CYAN, false);
+                    status_dot(
+                        &painter,
+                        Pos2::new(col_r + 3.0, ly + 6.0),
+                        theme::CYAN,
+                        false,
+                    );
                     painter.text(
                         Pos2::new(col_r + 13.0, ly),
                         Align2::LEFT_TOP,

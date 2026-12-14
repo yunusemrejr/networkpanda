@@ -346,10 +346,9 @@ pub fn list_interfaces() -> Vec<InterfaceInfo> {
             if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() && !ifa.ifa_netmask.is_null() {
                 let family = (*ifa.ifa_addr).sa_family;
                 if family == AF_INET {
-                    let name = CStr::from_ptr(ifa.ifa_name)
-                        .to_string_lossy()
-                        .into_owned();
-                    let addr: SockAddrIn = std::ptr::read_unaligned(ifa.ifa_addr as *const SockAddrIn);
+                    let name = CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned();
+                    let addr: SockAddrIn =
+                        std::ptr::read_unaligned(ifa.ifa_addr as *const SockAddrIn);
                     let mask: SockAddrIn =
                         std::ptr::read_unaligned(ifa.ifa_netmask as *const SockAddrIn);
                     let ip = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
@@ -823,9 +822,7 @@ pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsRecord> {
 }
 
 fn norm_dns_name(name: &str) -> String {
-    name.trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn strip_local_suffix(name: &str) -> String {
@@ -872,7 +869,9 @@ fn apply_mdns_records(
                 if let Some(ip) = rec.ip {
                     let key = norm_dns_name(&rec.name);
                     a_by_name.insert(key.clone(), ip);
-                    display_by_name.entry(key).or_insert_with(|| rec.name.clone());
+                    display_by_name
+                        .entry(key)
+                        .or_insert_with(|| rec.name.clone());
                 }
             }
             12 => {
@@ -1066,10 +1065,7 @@ fn read_arp_entries() -> Vec<(Ipv4Addr, String)> {
     out
 }
 
-fn apply_arp(
-    host_map: &mut HashMap<Ipv4Addr, ScanHost>,
-    local_subnets: &[(Ipv4Addr, u8)],
-) {
+fn apply_arp(host_map: &mut HashMap<Ipv4Addr, ScanHost>, local_subnets: &[(Ipv4Addr, u8)]) {
     for (ip, mac) in read_arp_entries() {
         let in_local = local_subnets
             .iter()
@@ -1135,7 +1131,7 @@ fn run_tcp_discovery(
 ) -> HashMap<Ipv4Addr, Vec<u16>> {
     let queue: Mutex<VecDeque<Ipv4Addr>> = Mutex::new(candidates.iter().copied().collect());
     let found: Mutex<HashMap<Ipv4Addr, Vec<u16>>> = Mutex::new(HashMap::new());
-    let workers = 64.min(candidates.len().max(1));
+    let workers = 128.min(candidates.len().max(1));
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
@@ -1162,8 +1158,7 @@ fn run_tcp_discovery(
                     let addr = SocketAddr::V4(SocketAddrV4::new(ip, port));
                     if TcpStream::connect_timeout(&addr, timeout).is_ok() {
                         {
-                            let mut seen =
-                                discovered.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut seen = discovered.lock().unwrap_or_else(|e| e.into_inner());
                             seen.insert(ip);
                         }
                         let mut f = found.lock().unwrap_or_else(|e| e.into_inner());
@@ -1239,7 +1234,7 @@ fn run_ping_discovery(
     stop: Option<&Arc<AtomicBool>>,
 ) {
     let queue: Mutex<VecDeque<Ipv4Addr>> = Mutex::new(candidates.iter().copied().collect());
-    let workers = 24.min(candidates.len().max(1));
+    let workers = 128.min(candidates.len().max(1));
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
@@ -1293,7 +1288,9 @@ fn read_with_deadline(
             break;
         }
         let remaining = deadline.saturating_duration_since(now);
-        let slice = remaining.min(Duration::from_millis(100)).max(Duration::from_millis(1));
+        let slice = remaining
+            .min(Duration::from_millis(100))
+            .max(Duration::from_millis(1));
         let _ = stream.set_read_timeout(Some(slice));
         match stream.read(&mut tmp) {
             Ok(0) => break,
@@ -1318,8 +1315,7 @@ fn read_with_deadline(
 
 fn has_known_banner_prefix(line: &str) -> bool {
     const PREFIXES: [&str; 11] = [
-        "SSH-", "HTTP/", "RTSP/", "220 ", "220-", "+OK", "* OK", "RFB ", "AMQP", "MQTT",
-        "SIP/",
+        "SSH-", "HTTP/", "RTSP/", "220 ", "220-", "+OK", "* OK", "RFB ", "AMQP", "MQTT", "SIP/",
     ];
     PREFIXES.iter().any(|p| line.starts_with(p))
 }
@@ -1619,9 +1615,7 @@ fn active_mdns(host_map: &mut HashMap<Ipv4Addr, ScanHost>, stop: Option<&Arc<Ato
         if socket.send_to(&query, target).is_err() {
             return;
         }
-        if idx + 1 < services.len()
-            && sleep_with_stop(Duration::from_millis(15), stop)
-        {
+        if idx + 1 < services.len() && sleep_with_stop(Duration::from_millis(15), stop) {
             return;
         }
     }
@@ -1718,10 +1712,7 @@ fn reverse_lookup(ip: Ipv4Addr) -> Option<String> {
     }
 }
 
-fn apply_reverse_dns(
-    host_map: &mut HashMap<Ipv4Addr, ScanHost>,
-    stop: Option<&Arc<AtomicBool>>,
-) {
+fn apply_reverse_dns(host_map: &mut HashMap<Ipv4Addr, ScanHost>, stop: Option<&Arc<AtomicBool>>) {
     if stop_requested(stop) {
         return;
     }
@@ -1906,6 +1897,42 @@ fn build_subnets(
     subnets
 }
 
+fn merge_discovered_hosts(
+    host_map: &mut HashMap<Ipv4Addr, ScanHost>,
+    extra: HashMap<Ipv4Addr, ScanHost>,
+) {
+    for (ip, other) in extra {
+        let host = host_map.entry(ip).or_insert_with(|| ScanHost {
+            ip,
+            ..Default::default()
+        });
+        if host.mac.is_none() {
+            host.mac = other.mac;
+        }
+        if host.vendor.is_none() {
+            host.vendor = other.vendor;
+        }
+        if host.hostname.is_none() {
+            host.hostname = other.hostname;
+        }
+        for p in other.open_ports {
+            push_port(host, p);
+        }
+        for (p, b) in other.banners {
+            if !host.banners.iter().any(|(ep, _)| *ep == p) {
+                host.banners.push((p, b));
+            }
+        }
+        for s in other.services {
+            push_service(host, s);
+        }
+        for d in other.discovered_by {
+            discover(host, &d);
+        }
+        host.is_gateway |= other.is_gateway;
+    }
+}
+
 fn finalize_hosts(
     host_map: HashMap<Ipv4Addr, ScanHost>,
     mut notes: Vec<String>,
@@ -1972,11 +1999,7 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
             canceled = true;
             break;
         }
-        let hosts = subnet_hosts(
-            subnet.network,
-            subnet.prefix_len,
-            opts.max_hosts_per_subnet,
-        );
+        let hosts = subnet_hosts(subnet.network, subnet.prefix_len, opts.max_hosts_per_subnet);
         for ip in hosts {
             if stop_requested(stop) {
                 canceled = true;
@@ -1988,9 +2011,14 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
             }
         }
     }
-    let candidates: Vec<Ipv4Addr> = candidate_set.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let candidates: Vec<Ipv4Addr> = candidate_set
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
 
-    let timeout = Duration::from_millis(opts.timeout_ms.max(1));
+    let timeout = Duration::from_millis(opts.timeout_ms.max(1).min(200));
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
 
@@ -2004,8 +2032,8 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         false
     };
 
-    let tcp_found = if canceled || stop_requested(stop) {
-        HashMap::new()
+    let (tcp_found, ssdp_hosts, mdns_hosts) = if canceled || stop_requested(stop) {
+        (HashMap::new(), HashMap::new(), HashMap::new())
     } else {
         thread::scope(|scope| {
             let ping_handle = if ping_ok {
@@ -2018,11 +2046,39 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
             } else {
                 None
             };
+            let ssdp_handle = if opts.ssdp {
+                Some(scope.spawn(move || {
+                    let mut found = HashMap::new();
+                    if !stop_requested(stop) {
+                        active_ssdp(&mut found, stop);
+                    }
+                    found
+                }))
+            } else {
+                None
+            };
+            let mdns_handle = if opts.mdns {
+                Some(scope.spawn(move || {
+                    let mut found = HashMap::new();
+                    if !stop_requested(stop) {
+                        active_mdns(&mut found, stop);
+                    }
+                    found
+                }))
+            } else {
+                None
+            };
             let tcp = run_tcp_discovery(&candidates, timeout, &discovered, stop);
             if let Some(handle) = ping_handle {
                 let _ = handle.join();
             }
-            tcp
+            let ssdp = ssdp_handle
+                .map(|h| h.join().unwrap_or_default())
+                .unwrap_or_default();
+            let mdns = mdns_handle
+                .map(|h| h.join().unwrap_or_default())
+                .unwrap_or_default();
+            (tcp, ssdp, mdns)
         })
     };
 
@@ -2086,12 +2142,8 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
     // Pick up ARP entries populated by the enrichment probes as well.
     apply_arp(&mut host_map, &local_subnets);
 
-    if opts.ssdp && !stop_requested(stop) {
-        active_ssdp(&mut host_map, stop);
-    }
-    if opts.mdns && !stop_requested(stop) {
-        active_mdns(&mut host_map, stop);
-    }
+    merge_discovered_hosts(&mut host_map, ssdp_hosts);
+    merge_discovered_hosts(&mut host_map, mdns_hosts);
     if opts.reverse_dns && !stop_requested(stop) {
         apply_reverse_dns(&mut host_map, stop);
     }
@@ -2138,7 +2190,7 @@ pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
         return Vec::new();
     }
     let candidate_set: HashSet<Ipv4Addr> = hosts.iter().copied().collect();
-    let timeout = Duration::from_millis(opts.timeout_ms.max(1));
+    let timeout = Duration::from_millis(opts.timeout_ms.max(1).min(200));
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
     let ping_ok = if !stop_requested(stop) && opts.ping {
@@ -2281,22 +2333,34 @@ mod tests {
 
     #[test]
     fn network_and_broadcast_math() {
-        assert_eq!(network_addr(Ipv4Addr::new(192, 168, 140, 109), 24), Ipv4Addr::new(192, 168, 140, 0));
+        assert_eq!(
+            network_addr(Ipv4Addr::new(192, 168, 140, 109), 24),
+            Ipv4Addr::new(192, 168, 140, 0)
+        );
         assert_eq!(
             subnet_broadcast(Ipv4Addr::new(192, 168, 140, 0), 24),
             Ipv4Addr::new(192, 168, 140, 255)
         );
-        assert_eq!(network_addr(Ipv4Addr::new(172, 31, 250, 1), 16), Ipv4Addr::new(172, 31, 0, 0));
+        assert_eq!(
+            network_addr(Ipv4Addr::new(172, 31, 250, 1), 16),
+            Ipv4Addr::new(172, 31, 0, 0)
+        );
         assert_eq!(
             subnet_broadcast(Ipv4Addr::new(172, 31, 0, 0), 16),
             Ipv4Addr::new(172, 31, 255, 255)
         );
-        assert_eq!(network_addr(Ipv4Addr::new(10, 1, 2, 3), 30), Ipv4Addr::new(10, 1, 2, 0));
+        assert_eq!(
+            network_addr(Ipv4Addr::new(10, 1, 2, 3), 30),
+            Ipv4Addr::new(10, 1, 2, 0)
+        );
         assert_eq!(
             subnet_broadcast(Ipv4Addr::new(10, 1, 2, 0), 30),
             Ipv4Addr::new(10, 1, 2, 3)
         );
-        assert_eq!(network_addr(Ipv4Addr::new(10, 1, 2, 5), 32), Ipv4Addr::new(10, 1, 2, 5));
+        assert_eq!(
+            network_addr(Ipv4Addr::new(10, 1, 2, 5), 32),
+            Ipv4Addr::new(10, 1, 2, 5)
+        );
         assert_eq!(
             subnet_broadcast(Ipv4Addr::new(10, 1, 2, 5), 32),
             Ipv4Addr::new(10, 1, 2, 5)
@@ -2310,7 +2374,10 @@ mod tests {
 
     #[test]
     fn oui_lookup_known_and_unknown() {
-        assert_eq!(oui_vendor(&[0xF0, 0xEE, 0x7A, 0x01, 0x02, 0x03]).as_deref(), Some("Apple, Inc."));
+        assert_eq!(
+            oui_vendor(&[0xF0, 0xEE, 0x7A, 0x01, 0x02, 0x03]).as_deref(),
+            Some("Apple, Inc.")
+        );
         assert_eq!(
             oui_vendor_str("d4:8a:fc:11:22:33").as_deref(),
             Some("Espressif Inc.")
@@ -2319,7 +2386,10 @@ mod tests {
             oui_vendor_str("34-F7-16-AA-BB-CC").as_deref(),
             Some("TP-LINK TECHNOLOGIES CO.,LTD.")
         );
-        assert_eq!(oui_vendor_str("34f716aabbcc").as_deref(), Some("TP-LINK TECHNOLOGIES CO.,LTD."));
+        assert_eq!(
+            oui_vendor_str("34f716aabbcc").as_deref(),
+            Some("TP-LINK TECHNOLOGIES CO.,LTD.")
+        );
         assert_eq!(oui_vendor(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]), None);
         assert_eq!(oui_vendor(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]), None);
         assert_eq!(oui_vendor_str("not a mac"), None);
@@ -2335,10 +2405,22 @@ mod tests {
         let crlf = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nSERVER: Linux/5.15 UPnP/1.1 MiniDLNA/1.3.3\r\nUSN: uuid:1234::urn:schemas-upnp-org:device:MediaServer:1\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\nLOCATION: http://192.168.1.5:8200/rootDesc.xml\r\n\r\n";
         let info = parse_ssdp_response(crlf, Ipv4Addr::new(192, 168, 1, 5)).unwrap();
         assert_eq!(info.ip, Ipv4Addr::new(192, 168, 1, 5));
-        assert_eq!(info.server.as_deref(), Some("Linux/5.15 UPnP/1.1 MiniDLNA/1.3.3"));
-        assert_eq!(info.usn.as_deref(), Some("uuid:1234::urn:schemas-upnp-org:device:MediaServer:1"));
-        assert_eq!(info.st.as_deref(), Some("urn:schemas-upnp-org:device:MediaServer:1"));
-        assert_eq!(info.location.as_deref(), Some("http://192.168.1.5:8200/rootDesc.xml"));
+        assert_eq!(
+            info.server.as_deref(),
+            Some("Linux/5.15 UPnP/1.1 MiniDLNA/1.3.3")
+        );
+        assert_eq!(
+            info.usn.as_deref(),
+            Some("uuid:1234::urn:schemas-upnp-org:device:MediaServer:1")
+        );
+        assert_eq!(
+            info.st.as_deref(),
+            Some("urn:schemas-upnp-org:device:MediaServer:1")
+        );
+        assert_eq!(
+            info.location.as_deref(),
+            Some("http://192.168.1.5:8200/rootDesc.xml")
+        );
 
         let lf = "HTTP/1.1 200 OK\nserver: TestServer/1.0\nst: upnp:rootdevice\n";
         let info2 = parse_ssdp_response(lf, Ipv4Addr::new(10, 0, 0, 1)).unwrap();
@@ -2346,7 +2428,9 @@ mod tests {
         assert_eq!(info2.st.as_deref(), Some("upnp:rootdevice"));
         assert_eq!(info2.usn, None);
 
-        assert!(parse_ssdp_response("garbage without headers", Ipv4Addr::new(1, 2, 3, 4)).is_none());
+        assert!(
+            parse_ssdp_response("garbage without headers", Ipv4Addr::new(1, 2, 3, 4)).is_none()
+        );
         assert!(parse_ssdp_response("", Ipv4Addr::new(1, 2, 3, 4)).is_none());
 
         let search = build_ssdp_search();
@@ -2500,7 +2584,9 @@ mod tests {
             let mut buf = Vec::with_capacity(len);
             let mut s = state;
             for _ in 0..len {
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 buf.push((s >> 33) as u8);
             }
             let _ = parse_mdns_response(&buf);
@@ -2600,7 +2686,11 @@ mod tests {
     fn list_interfaces_nonempty_or_graceful() {
         let ifaces = list_interfaces();
         assert!(!ifaces.is_empty(), "expected at least loopback interface");
-        assert!(ifaces.iter().any(|i| i.name == "lo"), "expected lo in {:?}", ifaces.iter().map(|i| &i.name).collect::<Vec<_>>());
+        assert!(
+            ifaces.iter().any(|i| i.name == "lo"),
+            "expected lo in {:?}",
+            ifaces.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
         for i in &ifaces {
             assert_eq!(i.ipv4.len(), i.netmask.len());
         }

@@ -141,7 +141,11 @@ fn draw_map(
     for (i, d) in others.iter().take(shown).enumerate() {
         let left_side = i % 2 == 0;
         let row = i / 2;
-        let x = if left_side { cx - col_off } else { cx + col_off };
+        let x = if left_side {
+            cx - col_off
+        } else {
+            cx + col_off
+        };
         let y = y_start + row as f32 * spacing;
         let pos = Pos2::new(x, y);
         if let Some(hub_pos) = hub {
@@ -225,7 +229,11 @@ fn draw_map(
 
         // Labels
         let name = device_name(d);
-        let label_col = if hovered || selected { theme::CYAN } else { theme::TEXT };
+        let label_col = if hovered || selected {
+            theme::CYAN
+        } else {
+            theme::TEXT
+        };
         if *is_side {
             if left_side {
                 painter.text(
@@ -333,11 +341,15 @@ fn draw_scan(
     }
     let left = content.left();
     let top = content.top();
-    let btn = Rect::from_min_size(Pos2::new(left, top), Vec2::new(108.0, 30.0));
+    let btn = Rect::from_min_size(Pos2::new(left, top), Vec2::new(94.0, 30.0));
     let resp = ui.interact(
         btn,
         ui.scope_id().with("scan-now-btn"),
-        if running { Sense::hover() } else { Sense::click() },
+        if running {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
     );
     let hovered = resp.hovered() && !running;
     let label = if running { "Scanning…" } else { "Scan now" };
@@ -368,14 +380,27 @@ fn draw_scan(
         painter.rect_filled(
             btn,
             egui::CornerRadius::same(2),
-            if hovered { theme::alpha(theme::CYAN, 235) } else { theme::CYAN },
+            if hovered {
+                theme::CYAN
+            } else {
+                theme::alpha(theme::CYAN, 14)
+            },
+        );
+        painter.rect_stroke(
+            btn,
+            egui::CornerRadius::same(2),
+            Stroke::new(
+                1.0,
+                theme::alpha(theme::CYAN, if hovered { 255 } else { 150 }),
+            ),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             Pos2::new(btn.center().x, btn.center().y),
             Align2::CENTER_CENTER,
             label,
-            theme::sans_sb(11.5),
-            theme::PANEL,
+            theme::sans_md(11.5),
+            if hovered { theme::PANEL } else { theme::CYAN },
         );
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -389,16 +414,18 @@ fn draw_scan(
     let sx = btn.right() + 12.0;
     let max_w = (content.right() - sx).max(40.0);
     let (status, scol) = if running {
-        ("Mapping subnets, ports and services…".to_owned(), theme::DIM)
+        (
+            "Mapping subnets, ports and services…".to_owned(),
+            theme::DIM,
+        )
     } else if let Some(err) = &snap.scan.last_error {
         (err.clone(), theme::RED)
-    } else if let Some(done) = snap.scan.finished_unix {
+    } else if snap.scan.finished_unix.is_some() {
         (
             format!(
-                "{} hosts in {} ms · {}",
+                "{} hosts · {:.1}s",
                 snap.scan.hosts_found,
-                snap.scan.duration_ms,
-                w::age_from(done, snap.now)
+                snap.scan.duration_ms as f64 / 1000.0
             ),
             theme::TEXT,
         )
@@ -457,10 +484,7 @@ fn draw_scan(
                 let methods = if snap.scan.notes.is_empty() {
                     format!("{} hosts discovered", snap.scan.hosts_found)
                 } else {
-                    format!(
-                        "{} scan notes · see Discovery below",
-                        snap.scan.notes.len()
-                    )
+                    format!("{} scan notes · see Discovery below", snap.scan.notes.len())
                 };
                 painter.text(
                     Pos2::new(left, y),
@@ -476,13 +500,7 @@ fn draw_scan(
 
 fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
     let ml = &snap.ml;
-    let content = w::panel_with_header(
-        painter,
-        rect,
-        "ML engine",
-        Some(&ml.version),
-        theme::VIOLET,
-    );
+    let content = w::panel_with_header(painter, rect, "ML engine", None, theme::VIOLET);
     if content.width() < 100.0 || content.height() < 50.0 {
         return;
     }
@@ -511,18 +529,7 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
         theme::sans(11.0),
         theme::FAINT,
     );
-    // Update counter right aligned
-    let total_txt = format!("{} weak labels", w::compact_count(ml.weak_labels));
-    let tw = w::measure(painter, &total_txt, &theme::sans(10.5));
-    if right - tw > left + rw + 80.0 {
-        painter.text(
-            Pos2::new(right - tw, top + 10.0),
-            Align2::LEFT_TOP,
-            total_txt,
-            theme::sans(10.5),
-            theme::FAINT,
-        );
-    }
+    let _ = rw;
 
     let mut y = top + 40.0;
     let row_h = 21.0;
@@ -561,14 +568,12 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
         y += row_h;
     }
     if y + 14.0 <= content.bottom() {
-        let simd = if ml.simd_enabled { "AVX2 SIMD" } else { "scalar" };
         let stats = format!(
-            "{} flow · {} device · {} online · {} weak labels · {}",
+            "{} flow · {} device · {} weak · {}",
             w::compact_count(ml.flow_infers),
             w::compact_count(ml.device_infers),
-            w::compact_count(ml.online_updates),
             w::compact_count(ml.weak_labels),
-            simd
+            if ml.simd_enabled { "AVX2" } else { "scalar" },
         );
         painter.text(
             Pos2::new(left, y),
@@ -580,16 +585,18 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
     }
 
     // Top traffic classes recognised by the flow model.
-    let mut classes: Vec<&np_core::model::ClassTotal> = snap
-        .class_totals
-        .iter()
-        .filter(|c| c.bytes > 0)
-        .collect();
+    let mut classes: Vec<&np_core::model::ClassTotal> =
+        snap.class_totals.iter().filter(|c| c.bytes > 0).collect();
     classes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
     let row_h = 19.0;
     let list_top = y + 36.0;
     if !classes.is_empty() && list_top + row_h <= content.bottom() {
-        w::caption(painter, Pos2::new(left, y + 22.0), "Top classes by traffic", theme::FAINT);
+        w::caption(
+            painter,
+            Pos2::new(left, y + 22.0),
+            "Top classes by traffic",
+            theme::FAINT,
+        );
         let max_rows = (((content.bottom() - list_top) / row_h).floor() as usize)
             .clamp(1, 8)
             .min(classes.len());
@@ -610,7 +617,11 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
                 Pos2::new(bar_x0, cy + 5.0),
                 Vec2::new((bar_x1 - bar_x0).max(12.0), 5.0),
             );
-            painter.rect_filled(track, egui::CornerRadius::ZERO, theme::alpha(theme::GRID, 230));
+            painter.rect_filled(
+                track,
+                egui::CornerRadius::ZERO,
+                theme::alpha(theme::GRID, 230),
+            );
             let frac = (c.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0);
             if frac > 0.0 {
                 let fill = Rect::from_min_size(
@@ -660,7 +671,12 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     let bottom = content.bottom();
 
     // Col 1: subnets
-    w::caption(painter, Pos2::new(cols[0], top), "Local subnets", theme::FAINT);
+    w::caption(
+        painter,
+        Pos2::new(cols[0], top),
+        "Local subnets",
+        theme::FAINT,
+    );
     let mut y = top + 22.0;
     if snap.scan.subnets.is_empty() {
         painter.text(
@@ -675,7 +691,12 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(painter, Pos2::new(cols[0] + 4.0, y + 7.0), theme::MAGENTA, false);
+            status_dot(
+                painter,
+                Pos2::new(cols[0] + 4.0, y + 7.0),
+                theme::MAGENTA,
+                false,
+            );
             painter.text(
                 Pos2::new(cols[0] + 15.0, y),
                 Align2::LEFT_TOP,
@@ -705,13 +726,15 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
         );
     } else {
         if let Some(err) = &snap.scan.last_error {
-            let galley =
-                w::layout_wrapped(painter, err, theme::sans(11.5), theme::RED, (col_w - 8.0).max(20.0));
-            let h = galley.size().y.min(30.0);
-            let err_rect = Rect::from_min_size(
-                Pos2::new(cols[1], y),
-                Vec2::new(col_w - 6.0, h),
+            let galley = w::layout_wrapped(
+                painter,
+                err,
+                theme::sans(11.5),
+                theme::RED,
+                (col_w - 8.0).max(20.0),
             );
+            let h = galley.size().y.min(30.0);
+            let err_rect = Rect::from_min_size(Pos2::new(cols[1], y), Vec2::new(col_w - 6.0, h));
             painter
                 .with_clip_rect(err_rect)
                 .galley(Pos2::new(cols[1], y), galley, theme::RED);
@@ -721,7 +744,12 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(painter, Pos2::new(cols[1] + 4.0, y + 7.0), theme::SKY, false);
+            status_dot(
+                painter,
+                Pos2::new(cols[1] + 4.0, y + 7.0),
+                theme::SKY,
+                false,
+            );
             painter.text(
                 Pos2::new(cols[1] + 15.0, y),
                 Align2::LEFT_TOP,
@@ -734,7 +762,12 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     }
 
     // Col 3: discovery methods
-    w::caption(painter, Pos2::new(cols[2], top), "Discovered via", theme::FAINT);
+    w::caption(
+        painter,
+        Pos2::new(cols[2], top),
+        "Discovered via",
+        theme::FAINT,
+    );
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for d in &snap.devices {
         if d.discovered_by.is_empty() {
@@ -761,7 +794,12 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(painter, Pos2::new(cols[2] + 4.0, y + 7.0), theme::LIME, false);
+            status_dot(
+                painter,
+                Pos2::new(cols[2] + 4.0, y + 7.0),
+                theme::LIME,
+                false,
+            );
             let label = format!("{} × {}", method, count);
             painter.text(
                 Pos2::new(cols[2] + 15.0, y),

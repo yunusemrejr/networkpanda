@@ -315,7 +315,11 @@ fn main() {
         }
     } else {
         match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
-            Ok(b) => Box::new(b),
+            Ok(b) => {
+                // Discover the LAN immediately so the console is useful on open.
+                b.request_scan();
+                Box::new(b)
+            }
             Err(e) => {
                 eprintln!("networkpanda: {e} — falling back to demo mode");
                 Box::new(PreviewBackend::new())

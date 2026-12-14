@@ -8,8 +8,8 @@ pub mod widgets;
 use crate::gui::widgets as w;
 use eframe::egui;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense, Stroke, StrokeKind,
-    Ui, Vec2, ViewportCommand,
+    Align2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2, ViewportCommand,
 };
 use np_core::model::{RiskLevel, Snapshot};
 use std::net::Ipv4Addr;
@@ -339,16 +339,18 @@ impl App {
         }
         paint_background(ui.painter(), full);
 
-        // ---- Application bar ----
-        let bar_h = 58.0;
-        let bar_rect = Rect::from_min_size(full.min, Vec2::new(full.width(), bar_h));
-        draw_topbar(ui, bar_rect, snap, state, backend, time);
+        // ---- Sidebar rail: mode, brand, scan, capture state ----
+        let side_w = SIDE_W.min((full.width() * 0.24).clamp(190.0, 224.0));
+        let side_rect =
+            Rect::from_min_max(full.min, Pos2::new(full.left() + side_w, full.bottom()));
+        draw_sidebar(ui, side_rect, snap, state, backend, time);
+        let main_left = side_rect.right();
 
         // ---- View heading ----
-        let head_h = 56.0;
+        let head_h = 64.0;
         let head_rect = Rect::from_min_size(
-            Pos2::new(full.left(), bar_rect.bottom()),
-            Vec2::new(full.width(), head_h),
+            Pos2::new(main_left, full.top()),
+            Vec2::new(full.right() - main_left, head_h),
         );
         draw_view_header(ui, head_rect, snap, state);
         let mut y = head_rect.bottom();
@@ -357,15 +359,15 @@ impl App {
         if let Some(err) = snap.capture.error.as_deref() {
             if !state.error_dismissed {
                 let banner = Rect::from_min_size(
-                    Pos2::new(full.left(), y),
-                    Vec2::new(full.width(), 34.0),
+                    Pos2::new(main_left, y),
+                    Vec2::new(full.right() - main_left, 34.0),
                 );
                 draw_error_banner(ui, banner, err, state);
                 y += 34.0;
             }
         }
 
-        let content_rect = Rect::from_min_max(Pos2::new(full.left(), y), full.max);
+        let content_rect = Rect::from_min_max(Pos2::new(main_left, y), full.max);
         if content_rect.height() > 20.0 && content_rect.width() > 20.0 {
             draw_view(ui, content_rect, snap, state, backend, *ml_rate, time);
         }
@@ -407,7 +409,12 @@ impl eframe::App for App {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let c = theme::BG;
-        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+        [
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+            1.0,
+        ]
     }
 }
 
@@ -527,23 +534,17 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
 // Background
 // ---------------------------------------------------------------------------
 
+const SIDE_W: f32 = 212.0;
+
 fn paint_background(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, CornerRadius::ZERO, theme::BG);
 }
 
 // ---------------------------------------------------------------------------
-// Application bar
+// Sidebar rail
 // ---------------------------------------------------------------------------
 
-const BAR_INK: Color32 = Color32::from_rgb(0x10, 0x1A, 0x23);
-const BAR_TEXT: Color32 = Color32::from_rgb(0xF4, 0xF7, 0xFA);
-const BAR_MUTED: Color32 = Color32::from_rgb(0xAD, 0xBB, 0xC8);
-const BAR_DIM: Color32 = Color32::from_rgb(0x7F, 0x91, 0xA2);
-const BAR_ACCENT: Color32 = Color32::from_rgb(0x7D, 0xB2, 0xF0);
-const BAR_ALERT: Color32 = Color32::from_rgb(0xFF, 0x9B, 0x8C);
-const BAR_BTN: Color32 = Color32::from_rgb(0x2B, 0x68, 0xCB);
-
-fn draw_topbar(
+fn draw_sidebar(
     ui: &mut Ui,
     rect: Rect,
     snap: &Snapshot,
@@ -552,33 +553,49 @@ fn draw_topbar(
     time: f64,
 ) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, BAR_INK);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::DEEP);
+    painter.line_segment(
+        [rect.right_top(), rect.right_bottom()],
+        Stroke::new(1.0, theme::BORDER),
+    );
 
-    let x0 = rect.left() + 18.0;
-    let cy = rect.center().y;
-    draw_logo_mark(&painter, Pos2::new(x0 + 11.0, cy - 1.0));
-    let mut x = x0 + 31.0;
+    let left = rect.left();
+    let right = rect.right();
+
+    // ---- Brand ----
+    let brand_cy = rect.top() + 34.0;
+    draw_logo_mark(&painter, Pos2::new(left + 27.0, brand_cy));
     painter.text(
-        Pos2::new(x, cy),
+        Pos2::new(left + 48.0, brand_cy - 4.0),
         Align2::LEFT_CENTER,
         "networkpanda",
-        theme::display(16.0),
-        BAR_TEXT,
+        theme::display(16.5),
+        theme::TEXT,
     );
-    x += 122.0;
+    painter.text(
+        Pos2::new(left + 48.5, brand_cy + 11.5),
+        Align2::LEFT_CENTER,
+        "v0.1.0 · packet bench",
+        theme::sans(9.5),
+        theme::FAINT,
+    );
     painter.line_segment(
         [
-            Pos2::new(x, rect.top() + 18.0),
-            Pos2::new(x, rect.bottom() - 18.0),
+            Pos2::new(left + 14.0, rect.top() + 68.0),
+            Pos2::new(right - 14.0, rect.top() + 68.0),
         ],
-        Stroke::new(1.0, Color32::from_rgb(0x2C, 0x39, 0x44)),
+        Stroke::new(1.0, theme::BORDER),
     );
-    x += 14.0;
 
+    // ---- View modes ----
     let nav = [
         (View::Overview, None, false),
         (View::Devices, Some(snap.totals.devices.to_string()), false),
-        (View::Traffic, Some(snap.totals.flows_active.to_string()), false),
+        (
+            View::Traffic,
+            Some(snap.totals.flows_active.to_string()),
+            false,
+        ),
         (
             View::Threats,
             Some(snap.totals.findings_total.to_string()),
@@ -586,140 +603,285 @@ fn draw_topbar(
         ),
         (View::Network, None, false),
     ];
+    let row_h = 34.0;
+    let mut y = rect.top() + 84.0;
     for (view, badge, urgent) in nav {
-        let label = view.name();
-        let font = if state.view == view {
-            theme::sans_sb(12.5)
-        } else {
-            theme::sans_md(12.5)
-        };
-        let tw = w::measure(&painter, label, &font);
-        let bw = badge
-            .as_deref()
-            .map(|b| w::measure(&painter, b, &theme::sans_md(11.0)) + 7.0)
-            .unwrap_or(0.0);
-        let tab_w = tw + bw + 22.0;
-        let tab = Rect::from_min_size(
-            Pos2::new(x, rect.top() + 8.0),
-            Vec2::new(tab_w, rect.height() - 8.0),
+        let row = Rect::from_min_size(
+            Pos2::new(left + 10.0, y),
+            Vec2::new(rect.width() - 20.0, row_h),
         );
         let resp = ui.interact(
-            tab,
-            ui.scope_id().with(("topnav", view.index())),
+            row,
+            ui.scope_id().with(("nav", view.index())),
             Sense::click(),
         );
         let active = state.view == view;
+        let hovered = resp.hovered();
         if active {
-            painter.rect_filled(
-                tab,
-                CornerRadius::ZERO,
-                Color32::from_rgb(0x1A, 0x27, 0x33),
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::CYAN, 24));
+            painter.rect_stroke(
+                row,
+                CornerRadius::same(2),
+                Stroke::new(1.0, theme::alpha(theme::CYAN, 90)),
+                StrokeKind::Inside,
             );
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(tab.left(), tab.bottom() - 2.0),
-                    Vec2::new(tab.width(), 2.0),
-                ),
-                CornerRadius::ZERO,
-                BAR_ACCENT,
-            );
-        } else if resp.hovered() {
-            painter.rect_filled(
-                tab,
-                CornerRadius::ZERO,
-                Color32::from_rgb(0x18, 0x25, 0x31),
-            );
+        } else if hovered {
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::RAISED, 170));
         }
-        let text_col = if active { BAR_TEXT } else { BAR_MUTED };
+        let key_col = if active { theme::CYAN } else { theme::FAINT };
         painter.text(
-            Pos2::new(tab.left() + 11.0, cy),
+            Pos2::new(row.left() + 11.0, row.center().y),
             Align2::LEFT_CENTER,
-            label,
-            font,
-            text_col,
+            (view.index() + 1).to_string(),
+            theme::sans_md(10.0),
+            key_col,
+        );
+        let label_col = if active {
+            theme::CYAN
+        } else if hovered {
+            theme::TEXT
+        } else {
+            theme::DIM
+        };
+        painter.text(
+            Pos2::new(row.left() + 28.0, row.center().y),
+            Align2::LEFT_CENTER,
+            view.name(),
+            if active {
+                theme::sans_sb(12.5)
+            } else {
+                theme::sans_md(12.5)
+            },
+            label_col,
         );
         if let Some(b) = badge {
+            let bcol = if urgent {
+                theme::RED
+            } else if active {
+                theme::CYAN
+            } else {
+                theme::FAINT
+            };
             painter.text(
-                Pos2::new(tab.left() + 11.0 + tw + 6.0, cy),
-                Align2::LEFT_CENTER,
+                Pos2::new(row.right() - 11.0, row.center().y),
+                Align2::RIGHT_CENTER,
                 b,
                 theme::sans_md(10.5),
-                if urgent { BAR_ALERT } else { BAR_DIM },
+                bcol,
             );
         }
         if resp.clicked() {
             state.view = view;
         }
-        if resp.hovered() {
+        if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        x += tab_w + 2.0;
+        y += row_h + 4.0;
     }
 
-    // Right cluster: capture state, scan action, clock.
-    let right = rect.right() - 18.0;
-    let clock = format!("{} UTC", w::utc_hms(snap.now));
-    let clock_w = w::measure(&painter, &clock, &theme::sans_md(12.5));
-    painter.text(
-        Pos2::new(right, cy + 0.5),
-        Align2::RIGHT_CENTER,
-        clock,
-        theme::sans_md(12.5),
-        BAR_TEXT,
-    );
-    let clock_left = right - clock_w;
-
-    let btn_w = 98.0;
+    // ---- Scan action pinned to the bottom ----
+    let btn_h = 36.0;
     let btn = Rect::from_min_size(
-        Pos2::new(clock_left - 18.0 - btn_w, cy - 15.0),
-        Vec2::new(btn_w, 30.0),
+        Pos2::new(left + 12.0, rect.bottom() - 16.0 - btn_h),
+        Vec2::new(rect.width() - 24.0, btn_h),
     );
+    let scan_block_top = btn.top() - 70.0;
+    let sep_y = scan_block_top - 14.0;
+
+    // Scan summary above the button.
+    let elapsed = if snap.scan.running {
+        (snap.now - snap.scan.started_unix).max(0.0)
+    } else {
+        0.0
+    };
+    let (scan_line, scan_col) = if snap.scan.running {
+        (format!("Scanning · {:.0}s", elapsed), theme::CYAN)
+    } else if let Some(err) = snap.scan.last_error.as_deref() {
+        (
+            w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 30.0),
+            theme::AMBER,
+        )
+    } else if snap.scan.state == "done" {
+        (
+            format!(
+                "Scan · {} hosts · {:.1}s",
+                snap.scan.hosts_found,
+                snap.scan.duration_ms as f64 / 1000.0
+            ),
+            theme::DIM,
+        )
+    } else {
+        ("No scan yet — press S".to_owned(), theme::FAINT)
+    };
+    painter.text(
+        Pos2::new(left + 14.0, scan_block_top + 4.0),
+        Align2::LEFT_CENTER,
+        w::fit_text(
+            &painter,
+            &scan_line,
+            &theme::sans_md(11.0),
+            rect.width() - 28.0,
+        ),
+        theme::sans_md(11.0),
+        scan_col,
+    );
+    let subnet_line = if snap.scan.running {
+        snap.scan
+            .subnets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "local subnets".to_owned())
+    } else if snap.scan.state == "done" {
+        snap.scan
+            .subnets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "—".to_owned())
+    } else {
+        network_scope(snap)
+    };
+    painter.text(
+        Pos2::new(left + 14.0, scan_block_top + 22.0),
+        Align2::LEFT_CENTER,
+        w::fit_text(
+            &painter,
+            &subnet_line,
+            &theme::sans(10.5),
+            rect.width() - 28.0,
+        ),
+        theme::sans(10.5),
+        theme::FAINT,
+    );
+
+    // Hairline + capture state block.
+    painter.line_segment(
+        [
+            Pos2::new(left + 14.0, sep_y),
+            Pos2::new(right - 14.0, sep_y),
+        ],
+        Stroke::new(1.0, theme::BORDER),
+    );
+    let demo = snap.simulated || snap.capture.mode == "demo";
+    let (cap_label, cap_col) = if demo {
+        ("Demo network".to_owned(), theme::CYAN)
+    } else if snap.capture.mode == "replay" {
+        ("Replaying capture".to_owned(), theme::CYAN)
+    } else if snap.capture.error.is_some() {
+        ("Capture unavailable".to_owned(), theme::RED)
+    } else if snap.capture.running {
+        ("Live capture".to_owned(), theme::LIME)
+    } else {
+        ("Capture stopped".to_owned(), theme::AMBER)
+    };
+    let cap_y = sep_y - 46.0;
+    painter.circle_filled(Pos2::new(left + 17.0, cap_y), 3.0, cap_col);
+    painter.text(
+        Pos2::new(left + 27.0, cap_y),
+        Align2::LEFT_CENTER,
+        w::fit_text(
+            &painter,
+            &cap_label,
+            &theme::sans_md(11.5),
+            rect.width() - 42.0,
+        ),
+        theme::sans_md(11.5),
+        theme::TEXT,
+    );
+    let link_line = if demo {
+        "synthetic traffic".to_owned()
+    } else {
+        snap.capture
+            .iface
+            .as_deref()
+            .map(|i| format!("{i} · {}", snap.capture.link))
+            .unwrap_or_else(|| snap.capture.link.clone())
+    };
+    painter.text(
+        Pos2::new(left + 27.0, cap_y + 18.0),
+        Align2::LEFT_CENTER,
+        w::fit_text(
+            &painter,
+            &link_line,
+            &theme::sans(10.5),
+            rect.width() - 42.0,
+        ),
+        theme::sans(10.5),
+        theme::FAINT,
+    );
+    let clock = format!("{} UTC", w::utc_hms(snap.now));
+    painter.text(
+        Pos2::new(left + 14.0, cap_y - 30.0),
+        Align2::LEFT_CENTER,
+        clock,
+        theme::sans_md(11.0),
+        theme::DIM,
+    );
+    let pkts = format!(
+        "{} pkts · {}",
+        w::compact_count(snap.capture.packets),
+        w::human_bytes(snap.capture.bytes)
+    );
+    let pw = w::measure(&painter, &pkts, &theme::sans(10.5));
+    if left + 14.0 + 84.0 < right - 14.0 - pw {
+        painter.text(
+            Pos2::new(right - 14.0, cap_y - 30.0),
+            Align2::RIGHT_CENTER,
+            pkts,
+            theme::sans(10.5),
+            theme::FAINT,
+        );
+    }
+
+    // Primary scan control.
     let running = snap.scan.running;
     let btn_resp = ui.interact(btn, ui.scope_id().with("scan-btn"), Sense::click());
     let btn_hover = btn_resp.hovered() && !running;
     if running {
-        painter.rect_filled(
-            btn,
-            CornerRadius::same(2),
-            Color32::from_rgb(0x1A, 0x27, 0x33),
-        );
+        painter.rect_filled(btn, CornerRadius::same(2), theme::alpha(theme::CYAN, 16));
         painter.rect_stroke(
             btn,
             CornerRadius::same(2),
-            Stroke::new(1.0, BAR_ACCENT),
+            Stroke::new(1.0, theme::CYAN),
             StrokeKind::Inside,
         );
-        let spin_c = Pos2::new(btn.left() + 17.0, cy);
+        let spin_c = Pos2::new(btn.left() + 18.0, btn.center().y);
         let a0 = (time * 4.5) as f32;
         for k in 0..8 {
             let ang = a0 + k as f32 * std::f32::consts::TAU / 8.0;
             let p = spin_c + Vec2::new(ang.cos(), ang.sin()) * 4.5;
             let a = (50 + k * 24) as u8;
-            painter.circle_filled(p, 1.2, theme::alpha(BAR_ACCENT, a));
+            painter.circle_filled(p, 1.2, theme::alpha(theme::CYAN, a));
         }
         painter.text(
-            Pos2::new(btn.center().x + 8.0, cy),
+            Pos2::new(btn.center().x + 7.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scanning…",
-            theme::sans_md(11.5),
-            BAR_TEXT,
+            theme::sans_md(12.0),
+            theme::CYAN,
         );
     } else {
         painter.rect_filled(
             btn,
             CornerRadius::same(2),
             if btn_hover {
-                Color32::from_rgb(0x3E, 0x7B, 0xDF)
+                Color32::from_rgb(0xE4, 0xFF, 0x8C)
             } else {
-                BAR_BTN
+                theme::CYAN
             },
         );
         painter.text(
-            btn.center(),
+            Pos2::new(btn.center().x - 7.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scan network",
-            theme::sans_sb(11.5),
-            Color32::from_rgb(0xF7, 0xFA, 0xFD),
+            theme::sans_bd(12.0),
+            theme::DEEP,
+        );
+        painter.text(
+            Pos2::new(btn.right() - 12.0, btn.center().y),
+            Align2::RIGHT_CENTER,
+            "S",
+            theme::sans_md(10.5),
+            theme::alpha(theme::DEEP, 200),
         );
     }
     if btn_resp.clicked() && !running {
@@ -729,57 +891,37 @@ fn draw_topbar(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let _ = btn_resp.on_hover_text("Scan local subnets for devices and open ports (S)");
-
-    let demo = snap.simulated || snap.capture.mode == "demo";
-    let (status_text, status_color) = if demo {
-        ("Demo network".to_owned(), BAR_ACCENT)
-    } else if snap.capture.mode == "replay" {
-        ("Replaying capture".to_owned(), BAR_ACCENT)
-    } else if snap.capture.error.is_some() {
-        ("Capture unavailable".to_owned(), BAR_ALERT)
-    } else if snap.capture.running {
-        let iface = snap.capture.iface.as_deref().unwrap_or("interface");
-        (format!("Capturing · {iface}"), Color32::from_rgb(0x6F, 0xC2, 0x9A))
-    } else {
-        ("Capture stopped".to_owned(), BAR_ALERT)
-    };
-    let status_font = theme::sans_md(11.5);
-    let max_status = (btn.left() - 24.0 - x).max(60.0);
-    let fitted = w::fit_text(&painter, &status_text, &status_font, max_status - 14.0);
-    let sw = w::measure(&painter, &fitted, &status_font);
-    let sx = btn.left() - 18.0 - sw;
-    if sx > x + 8.0 {
-        painter.circle_filled(Pos2::new(sx - 9.0, cy), 3.0, status_color);
-        painter.text(
-            Pos2::new(sx, cy + 0.5),
-            Align2::LEFT_CENTER,
-            fitted,
-            status_font,
-            BAR_MUTED,
-        );
-    }
 }
 
 fn draw_logo_mark(painter: &egui::Painter, c: Pos2) {
-    let paper = Color32::from_rgb(0xF6, 0xF9, 0xFC);
-    let ink = BAR_INK;
-    // Ears and head are paper on the ink bar; features are ink.
-    painter.circle_filled(c + Vec2::new(-7.0, -7.2), 4.0, paper);
-    painter.circle_filled(c + Vec2::new(7.0, -7.2), 4.0, paper);
-    let face = c + Vec2::new(0.0, 1.2);
-    painter.circle_filled(face, 9.8, paper);
-    painter.circle_filled(face + Vec2::new(-3.7, -0.8), 2.7, ink);
-    painter.circle_filled(face + Vec2::new(3.7, -0.8), 2.7, ink);
-    painter.circle_filled(face + Vec2::new(-4.2, -1.4), 0.75, paper);
-    painter.circle_filled(face + Vec2::new(3.2, -1.4), 0.75, paper);
-    painter.circle_filled(face + Vec2::new(0.0, 3.5), 1.3, ink);
+    let bone = theme::TEXT;
+    let ink = theme::DEEP;
+    // Ears and chiselled face.
+    painter.circle_filled(c + Vec2::new(-7.2, -7.0), 4.0, bone);
+    painter.circle_filled(c + Vec2::new(7.2, -7.0), 4.0, bone);
+    let face = c + Vec2::new(0.0, 1.4);
+    painter.circle_filled(face, 9.8, bone);
+    // Eye patches are tilted ovals, eyes are live signal nodes.
+    for side in [-1.0f32, 1.0f32] {
+        let ec = face + Vec2::new(side * 3.8, -0.9);
+        painter.circle_filled(ec, 2.85, ink);
+        painter.circle_filled(ec + Vec2::new(-0.25 * side, -0.35), 0.95, theme::CYAN);
+    }
+    painter.circle_filled(face + Vec2::new(0.0, 3.6), 1.35, ink);
+    let mouth_y = face.y + 5.2;
     painter.line_segment(
-        [face + Vec2::new(-1.5, 5.2), face + Vec2::new(0.0, 6.1)],
-        Stroke::new(1.0, ink),
+        [
+            Pos2::new(face.x - 2.0, mouth_y),
+            Pos2::new(face.x, mouth_y + 1.1),
+        ],
+        Stroke::new(1.1, ink),
     );
     painter.line_segment(
-        [face + Vec2::new(0.0, 6.1), face + Vec2::new(1.5, 5.2)],
-        Stroke::new(1.0, ink),
+        [
+            Pos2::new(face.x, mouth_y + 1.1),
+            Pos2::new(face.x + 2.0, mouth_y),
+        ],
+        Stroke::new(1.1, ink),
     );
 }
 
@@ -795,43 +937,45 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &UiState) {
         Stroke::new(1.0, theme::BORDER),
     );
     let title = state.view.name();
+    let title_font = theme::display(23.0);
+    let title_font_measure = title_font.clone();
     painter.text(
-        Pos2::new(rect.left() + 22.0, rect.center().y),
+        Pos2::new(rect.left() + 24.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::display(21.0),
+        title_font,
         theme::TEXT,
     );
-    let tw = w::measure(&painter, title, &theme::display(21.0));
+    let tw = w::measure(&painter, title, &title_font_measure);
     let scope = network_scope(snap);
     let scope_font = theme::sans_md(11.5);
-    let sx = rect.left() + 22.0 + tw + 14.0;
+    let sx = rect.left() + 24.0 + tw + 16.0;
     painter.line_segment(
         [
-            Pos2::new(sx - 7.0, rect.center().y - 8.0),
-            Pos2::new(sx - 7.0, rect.center().y + 8.0),
+            Pos2::new(sx - 9.0, rect.center().y - 9.0),
+            Pos2::new(sx - 9.0, rect.center().y + 9.0),
         ],
         Stroke::new(1.0, theme::BORDER),
     );
     painter.text(
         Pos2::new(sx, rect.center().y),
         Align2::LEFT_CENTER,
-        w::fit_text(&painter, &scope, &scope_font, (rect.width() * 0.45).max(80.0)),
+        w::fit_text(
+            &painter,
+            &scope,
+            &scope_font,
+            (rect.width() * 0.42).max(80.0),
+        ),
         scope_font,
-        theme::DIM,
+        theme::FAINT,
     );
 
-    let right = rect.right() - 22.0;
+    let right = rect.right() - 24.0;
     if snap.scan.running {
-        let msg = snap
-            .scan
-            .notes
-            .last()
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Scanning local network…".to_owned());
+        let elapsed = (snap.now - snap.scan.started_unix).max(0.0);
+        let msg = format!("Scanning {scope} · {elapsed:.0}s");
         let font = theme::sans_md(11.5);
-        let fitted = w::fit_text(&painter, &msg, &font, 360.0);
+        let fitted = w::fit_text(&painter, &msg, &font, 340.0);
         painter.text(
             Pos2::new(right, rect.center().y),
             Align2::RIGHT_CENTER,
@@ -841,13 +985,28 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &UiState) {
         );
     } else if let Some(err) = snap.scan.last_error.as_deref() {
         let font = theme::sans_md(11.5);
-        let fitted = w::fit_text(&painter, err, &font, 360.0);
+        let fitted = w::fit_text(&painter, err, &font, 340.0);
         painter.text(
             Pos2::new(right, rect.center().y),
             Align2::RIGHT_CENTER,
             fitted,
             font,
             theme::AMBER,
+        );
+    } else if snap.scan.state == "done" {
+        let msg = format!(
+            "Last scan · {} hosts · {:.1}s",
+            snap.scan.hosts_found,
+            snap.scan.duration_ms as f64 / 1000.0
+        );
+        let font = theme::sans(11.0);
+        let fitted = w::fit_text(&painter, &msg, &font, 300.0);
+        painter.text(
+            Pos2::new(right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            fitted,
+            font,
+            theme::FAINT,
         );
     }
 }
@@ -863,7 +1022,7 @@ fn network_scope(snap: &Snapshot) -> String {
         return iface.to_owned();
     }
     if snap.simulated || snap.capture.mode == "demo" {
-        return "demo network 192.168.140.0/24".to_owned();
+        return "simulated LAN".to_owned();
     }
     "local network".to_owned()
 }
@@ -874,28 +1033,30 @@ fn network_scope(snap: &Snapshot) -> String {
 
 fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0xFB, 0xEE, 0xEA));
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x2A, 0x12, 0x1A),
+    );
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::alpha(theme::RED, 110)),
+        Stroke::new(1.0, theme::alpha(theme::RED, 140)),
     );
     let cy = rect.center().y;
-    let mut x = rect.left() + 22.0;
-    let tag = "Capture issue";
-    let tag_font = theme::sans_sb(11.5);
-    let tag_w = w::measure(&painter, tag, &tag_font);
+    let x = rect.left() + 24.0;
+    let tag_font = theme::sans_bd(10.5);
+    let tag_font_measure = tag_font.clone();
     painter.text(
         Pos2::new(x, cy),
         Align2::LEFT_CENTER,
-        tag,
+        "CAPTURE",
         tag_font,
         theme::RED,
     );
-    x += tag_w + 12.0;
-    let close_rect = Rect::from_center_size(
-        Pos2::new(rect.right() - 20.0, cy),
-        Vec2::new(24.0, 24.0),
-    );
+    let tag_w = w::measure(&painter, "CAPTURE", &tag_font_measure);
+    let x = x + tag_w + 12.0;
+    let close_rect =
+        Rect::from_center_size(Pos2::new(rect.right() - 20.0, cy), Vec2::new(24.0, 24.0));
     let hint = "Run ./run.sh --demo if capture is unavailable.";
     let hint_font = theme::sans(11.0);
     let hint_w = w::measure(&painter, hint, &hint_font);
@@ -924,7 +1085,11 @@ fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
         );
     }
     let resp = ui.interact(close_rect, ui.scope_id().with("err-close"), Sense::click());
-    let color = if resp.hovered() { theme::TEXT } else { theme::DIM };
+    let color = if resp.hovered() {
+        theme::TEXT
+    } else {
+        theme::DIM
+    };
     painter.text(
         close_rect.center(),
         Align2::CENTER_CENTER,

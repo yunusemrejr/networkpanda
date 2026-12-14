@@ -2,8 +2,8 @@
 
 use crate::gui::theme::{self, alpha};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use std::sync::Arc;
 
@@ -213,14 +213,19 @@ pub fn panel_with_header(
     rect: Rect,
     title: &str,
     right_label: Option<&str>,
-    _accent: Color32,
+    accent: Color32,
 ) -> Rect {
     panel_bg(painter, rect, theme::PANEL, theme::BORDER);
     if rect.width() < 80.0 || rect.height() < 30.0 {
         return rect.shrink(4.0);
     }
-    let x = rect.left() + 14.0;
-    let y = rect.top() + 11.0;
+    let x = rect.left() + 25.0;
+    let y = rect.top() + 12.0;
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(rect.left() + 14.0, y + 5.0), Vec2::new(5.0, 5.0)),
+        CornerRadius::ZERO,
+        accent,
+    );
     painter.text(
         Pos2::new(x, y),
         Align2::LEFT_TOP,
@@ -312,12 +317,20 @@ pub fn chip_widget(
         x += 11.0;
     }
     let txt_color = if selected {
-        if dot { theme::TEXT } else { theme::CYAN }
+        if dot {
+            theme::TEXT
+        } else {
+            theme::CYAN
+        }
     } else {
         theme::DIM
     };
     let g = painter.layout_no_wrap(label.to_owned(), font, txt_color);
-    painter.galley(Pos2::new(x, rect.center().y - 1.0 - g.size().y * 0.5), g, txt_color);
+    painter.galley(
+        Pos2::new(x, rect.center().y - 1.0 - g.size().y * 0.5),
+        g,
+        txt_color,
+    );
     if selected {
         painter.rect_filled(
             Rect::from_min_size(
@@ -364,16 +377,16 @@ pub fn sparkline(painter: &Painter, rect: Rect, data: &[f32], color: Color32) {
         );
         return;
     }
-    let max = vals
-        .iter()
-        .fold(0.0f32, |a, b| a.max(*b))
-        .max(0.05);
+    let max = vals.iter().fold(0.0f32, |a, b| a.max(*b)).max(0.05);
     let mut pts = Vec::with_capacity(vals.len());
     let n = vals.len() as f32;
     for (i, v) in vals.iter().enumerate() {
         let x = rect.left() + rect.width() * (i as f32 / (n - 1.0));
         let y = rect.bottom() - (v / max).clamp(0.0, 1.0) * (rect.height() - 1.0);
-        pts.push(Pos2::new(x.min(rect.right()), y.clamp(rect.top(), rect.bottom())));
+        pts.push(Pos2::new(
+            x.min(rect.right()),
+            y.clamp(rect.top(), rect.bottom()),
+        ));
     }
     painter.add(Shape::line(pts, Stroke::new(1.2, color)));
 }
@@ -503,16 +516,8 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     );
 
     if empty {
-        let g = painter.layout_no_wrap(
-            data.empty_msg.to_owned(),
-            theme::sans(11.0),
-            theme::FAINT,
-        );
-        painter.galley(
-            plot.center() - g.size() * 0.5,
-            g,
-            theme::FAINT,
-        );
+        let g = painter.layout_no_wrap(data.empty_msg.to_owned(), theme::sans(11.0), theme::FAINT);
+        painter.galley(plot.center() - g.size() * 0.5, g, theme::FAINT);
         return;
     }
 
@@ -530,9 +535,11 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
                 } else {
                     plot.left() + plot.width() * (i as f32 / (n - 1) as f32)
                 };
-                let y = plot.bottom()
-                    - (v / top_value).clamp(0.0, 1.0) * plot.height();
-                Pos2::new(x.clamp(plot.left(), plot.right()), y.clamp(plot.top(), plot.bottom()))
+                let y = plot.bottom() - (v / top_value).clamp(0.0, 1.0) * plot.height();
+                Pos2::new(
+                    x.clamp(plot.left(), plot.right()),
+                    y.clamp(plot.top(), plot.bottom()),
+                )
             })
             .collect();
         if fill && points.len() >= 2 {

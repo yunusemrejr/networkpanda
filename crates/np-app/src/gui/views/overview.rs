@@ -12,7 +12,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
 
     // ---- Instrument strip: real totals, no cards ----
     let vitals_h = 78.0_f32.min(area.height() * 0.25);
-    draw_vitals(&painter, Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)), snap);
+    draw_vitals(
+        &painter,
+        Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)),
+        snap,
+    );
 
     let main_top = area.top() + vitals_h + 14.0;
     let main_h = (area.bottom() - main_top).max(120.0);
@@ -22,10 +26,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
 
     // ---- Left: open traffic plot and device ledger ----
     let chart_h = (main_h * 0.47).clamp(170.0, 320.0);
-    let chart_rect = Rect::from_min_size(
-        Pos2::new(area.left(), main_top),
-        Vec2::new(left_w, chart_h),
-    );
+    let chart_rect =
+        Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(left_w, chart_h));
     draw_traffic_section(&painter, chart_rect, snap);
 
     let dev_top = chart_rect.bottom() + 16.0;
@@ -92,28 +94,33 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
     let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
 
-    let (verdict, verdict_col, verdict_detail) =
-        if t.risk_critical > 0 || t.findings_high > 0 {
-            (
-                "Act now",
-                theme::RED,
-                format!("{} critical · {} high findings", t.risk_critical, t.findings_high),
-            )
-        } else if flagged > 0 || t.findings_total > 0 {
-            (
-                "Check",
-                theme::AMBER,
-                format!("{} suspicious · {} findings", t.risk_suspicious, t.findings_total),
-            )
-        } else if t.risk_watch > 0 {
-            (
-                "Watch",
-                theme::CYAN,
-                format!("{} devices to glance at", t.risk_watch),
-            )
-        } else {
-            ("All clear", theme::LIME, "No active findings".to_owned())
-        };
+    let (verdict, verdict_col, verdict_detail) = if t.risk_critical > 0 || t.findings_high > 0 {
+        (
+            "Act now",
+            theme::RED,
+            format!(
+                "{} critical · {} high findings",
+                t.risk_critical, t.findings_high
+            ),
+        )
+    } else if flagged > 0 || t.findings_total > 0 {
+        (
+            "Check",
+            theme::AMBER,
+            format!(
+                "{} suspicious · {} findings",
+                t.risk_suspicious, t.findings_total
+            ),
+        )
+    } else if t.risk_watch > 0 {
+        (
+            "Watch",
+            theme::CYAN,
+            format!("{} devices to glance at", t.risk_watch),
+        )
+    } else {
+        ("All clear", theme::LIME, "No active findings".to_owned())
+    };
 
     let widths = [0.21, 0.22, 0.21, 0.36];
     let mut x = rect.left() + 4.0;
@@ -237,12 +244,7 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     }
 }
 
-fn section_header(
-    painter: &egui::Painter,
-    rect: Rect,
-    title: &str,
-    meta: &str,
-) -> Rect {
+fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) -> Rect {
     painter.text(
         Pos2::new(rect.left(), rect.top()),
         Align2::LEFT_TOP,
@@ -306,10 +308,8 @@ fn draw_traffic_section(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
         theme::MAGENTA,
     );
 
-    let chart_area = Rect::from_min_max(
-        Pos2::new(content.left(), content.top() + 20.0),
-        content.max,
-    );
+    let chart_area =
+        Rect::from_min_max(Pos2::new(content.left(), content.top() + 20.0), content.max);
     let down: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
     let up: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
     let down_series = vec![down];
@@ -381,7 +381,11 @@ fn draw_devices_section(
         }
         let resp = ui.interact(row, ui.scope_id().with(("ov-dev", idx)), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(row, egui::CornerRadius::ZERO, theme::alpha(theme::DEEP, 160));
+            painter.rect_filled(
+                row,
+                egui::CornerRadius::ZERO,
+                theme::alpha(theme::DEEP, 160),
+            );
         }
         let cy = row.center().y;
         let rcol = theme::risk_color(d.risk_level);
@@ -527,7 +531,9 @@ fn draw_findings_section(
         return;
     }
     let row_h = 60.0_f32.min((content.height() / findings.len().min(5) as f32).max(46.0));
-    let n = ((content.height() / row_h).floor() as usize).clamp(1, 5).min(findings.len());
+    let n = ((content.height() / row_h).floor() as usize)
+        .clamp(1, 5)
+        .min(findings.len());
     for (idx, f) in findings.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
@@ -538,7 +544,11 @@ fn draw_findings_section(
         }
         let resp = ui.interact(row, ui.scope_id().with(("ov-finding", idx)), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(row, egui::CornerRadius::ZERO, theme::alpha(theme::DEEP, 170));
+            painter.rect_filled(
+                row,
+                egui::CornerRadius::ZERO,
+                theme::alpha(theme::DEEP, 170),
+            );
         }
         let sev_col = theme::severity_color(f.severity);
         let age_txt = w::age_from(f.last_seen, snap.now);
@@ -646,7 +656,11 @@ fn draw_actions_section(
         let clickable = rec.device_ip.is_some();
         let resp = ui.interact(row, ui.scope_id().with(("ov-rec", idx)), Sense::click());
         if clickable && resp.hovered() {
-            painter.rect_filled(row, egui::CornerRadius::ZERO, theme::alpha(theme::DEEP, 170));
+            painter.rect_filled(
+                row,
+                egui::CornerRadius::ZERO,
+                theme::alpha(theme::DEEP, 170),
+            );
         }
         let sev_col = theme::severity_color(rec.severity);
         let kind = capitalize(&rec.kind.replace('-', " "));
@@ -706,4 +720,3 @@ fn capitalize(s: &str) -> String {
         None => String::new(),
     }
 }
-

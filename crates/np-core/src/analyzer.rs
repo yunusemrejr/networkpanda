@@ -112,21 +112,66 @@ impl NetworkContext {
     }
 
     pub fn primary_local_ip(&self) -> Option<Ipv4Addr> {
-        let mut best = None;
+        if let Some(gw) = self.gateway {
+            let gw_raw = u32::from(gw);
+            for iface in &self.interfaces {
+                if !iface.is_up || iface.is_loopback {
+                    continue;
+                }
+                for (idx, ip) in iface.ipv4.iter().enumerate() {
+                    if *ip == Ipv4Addr::UNSPECIFIED || ip.is_link_local() {
+                        continue;
+                    }
+                    let mask = iface
+                        .netmask
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(Ipv4Addr::new(255, 255, 255, 255));
+                    let m = u32::from(mask);
+                    if (u32::from(*ip) & m) == (gw_raw & m) {
+                        return Some(*ip);
+                    }
+                }
+            }
+        }
+        let mut fallback = None;
         for iface in &self.interfaces {
             if !iface.is_up || iface.is_loopback {
                 continue;
             }
+            let virtual_iface = [
+                "docker",
+                "veth",
+                "br-",
+                "virbr",
+                "lxc",
+                "cni",
+                "tailscale",
+                "wg",
+                "tun",
+                "tap",
+            ]
+            .iter()
+            .any(|p| iface.name.starts_with(p));
             for ip in &iface.ipv4 {
-                if *ip != Ipv4Addr::UNSPECIFIED {
+                if *ip == Ipv4Addr::UNSPECIFIED || ip.is_link_local() {
+                    continue;
+                }
+                if !virtual_iface {
                     return Some(*ip);
                 }
-            }
-            if let Some(ip) = iface.ipv4.first() {
-                best = Some(*ip);
+                if fallback.is_none() {
+                    fallback = Some(*ip);
+                }
             }
         }
-        best.or_else(|| self.local_ips.first().copied())
+        fallback.or_else(|| {
+            self.local_ips
+                .iter()
+                .copied()
+                .find(|ip| !ip.is_loopback() && !ip.is_link_local())
+                .or_else(|| self.local_ips.first().copied())
+        })
     }
 }
 
@@ -219,8 +264,28 @@ fn is_server_port(p: u16) -> bool {
     p < 1024
         || matches!(
             p,
-            1433 | 1521 | 1883 | 2049 | 3074 | 3306 | 3389 | 5000 | 5001 | 5353 | 5432 | 554
-                | 5900 | 6379 | 8008 | 8009 | 8080 | 8443 | 8883 | 9000 | 9090 | 9100 | 9303
+            1433 | 1521
+                | 1883
+                | 2049
+                | 3074
+                | 3306
+                | 3389
+                | 5000
+                | 5001
+                | 5353
+                | 5432
+                | 554
+                | 5900
+                | 6379
+                | 8008
+                | 8009
+                | 8080
+                | 8443
+                | 8883
+                | 9000
+                | 9090
+                | 9100
+                | 9303
         )
 }
 
@@ -394,8 +459,8 @@ impl FlowState {
     }
 
     fn update_scan_like(&mut self) {
-        self.scan_like = self.is_syn_only()
-            || (self.class_id == 12 && self.packets <= 6 && self.bytes <= 600);
+        self.scan_like =
+            self.is_syn_only() || (self.class_id == 12 && self.packets <= 6 && self.bytes <= 600);
     }
 
     fn server_and_client_port(&self) -> (u16, u16) {
@@ -714,7 +779,11 @@ impl Analyzer {
             },
             capture: CaptureInfo {
                 mode: if replay { "replay" } else { "live" }.to_owned(),
-                link: if replay { "pcap".to_owned() } else { String::new() },
+                link: if replay {
+                    "pcap".to_owned()
+                } else {
+                    String::new()
+                },
                 running: true,
                 ..Default::default()
             },
@@ -772,13 +841,7 @@ impl Analyzer {
     }
 
     /// Configure capture metadata before a live or replay worker starts.
-    pub fn setup_capture(
-        &mut self,
-        mode: &str,
-        link: &str,
-        iface: Option<String>,
-        running: bool,
-    ) {
+    pub fn setup_capture(&mut self, mode: &str, link: &str, iface: Option<String>, running: bool) {
         self.capture.mode = mode.to_owned();
         self.capture.link = link.to_owned();
         self.capture.iface = iface;
@@ -918,7 +981,10 @@ impl Analyzer {
                     let dev = self.ensure_device(src, ts, "ssdp");
                     dev.services.insert("ssdp".to_owned());
                     if !pkt.app_data.is_empty() {
-                        dev.services.insert(format!("ssdp:{}", pkt.app_data.chars().take(24).collect::<String>()));
+                        dev.services.insert(format!(
+                            "ssdp:{}",
+                            pkt.app_data.chars().take(24).collect::<String>()
+                        ));
                     }
                     dev.class_dirty = true;
                 }
@@ -964,11 +1030,7 @@ impl Analyzer {
         self.own_scan_until = now + OWN_SCAN_GRACE_SECS;
     }
 
-    fn select_device(
-        &self,
-        src: Ipv4Addr,
-        dst: Ipv4Addr,
-    ) -> (Ipv4Addr, Ipv4Addr, &'static str) {
+    fn select_device(&self, src: Ipv4Addr, dst: Ipv4Addr) -> (Ipv4Addr, Ipv4Addr, &'static str) {
         let src_local = self.ctx.is_local_ip(src);
         let dst_local = self.ctx.is_local_ip(dst);
         let src_lan = self.ctx.is_lan_ip(src);
@@ -1053,7 +1115,11 @@ impl Analyzer {
                 self.evict_oldest_flows();
             }
             let (device_ip, peer_ip, direction) = self.select_device(src, dst);
-            let peer_port = if peer_ip == src { pkt.src_port } else { pkt.dst_port };
+            let peer_port = if peer_ip == src {
+                pkt.src_port
+            } else {
+                pkt.dst_port
+            };
             let id = self.next_flow_id;
             self.next_flow_id = self.next_flow_id.saturating_add(1);
             let own_scan = self.is_own_scan_traffic(src, dst, ts);
@@ -1760,10 +1826,8 @@ impl Analyzer {
             by_device.entry(flow.device_ip).or_default().push(flow);
         }
         for dv in &dev_views {
-            let device_flows: &[&FlowState] = by_device
-                .get(&dv.ip)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
+            let device_flows: &[&FlowState] =
+                by_device.get(&dv.ip).map(|v| v.as_slice()).unwrap_or(&[]);
             // Exposure findings from discovered open ports.
             for &port in &dv.open_ports {
                 let (label, severity, meaning, advice) = match port {
@@ -1946,7 +2010,7 @@ impl Analyzer {
                                                 || (flow.ia_count == *bcount
                                                     && flow.ia_mean < *mean
                                                     && avg_bytes < *bavg)))
-                                            || (cv < *bcv && flow.peer_ip != *bpeer)
+                                        || (cv < *bcv && flow.peer_ip != *bpeer)
                                 }
                                 None => true,
                             };
@@ -2159,8 +2223,7 @@ impl Analyzer {
 
             // Anomaly finding when no stronger explanation exists for the device.
             let has_strong = cand.iter().any(|f| {
-                f.device_ip == Some(dv.ip)
-                    && matches!(f.category.as_str(), "exfil" | "scan")
+                f.device_ip == Some(dv.ip) && matches!(f.category.as_str(), "exfil" | "scan")
             });
             if !has_strong && dv.anomaly >= 0.72 && dv.anomaly_peak >= 0.78 {
                 cand.push(Finding {
@@ -2226,14 +2289,11 @@ impl Analyzer {
         for dev in self.devices.values_mut() {
             let mut list = by_device.remove(&dev.ip).unwrap_or_default();
             list.sort_by(|a, b| {
-                b.severity
-                    .rank()
-                    .cmp(&a.severity.rank())
-                    .then_with(|| {
-                        b.last_seen
-                            .partial_cmp(&a.last_seen)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
+                b.severity.rank().cmp(&a.severity.rank()).then_with(|| {
+                    b.last_seen
+                        .partial_cmp(&a.last_seen)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
             });
             dev.finding_ids = list.iter().map(|f| f.id.clone()).collect();
             dev.top_finding = list.first().map(|f| f.title.clone());
@@ -2333,7 +2393,12 @@ impl Analyzer {
         self.scan.finished_unix = Some(now);
         self.scan.last_error = Some(err.to_owned());
         self.finish_own_scan(now);
-        self.push_event(now, "scan", &format!("Network scan failed: {err}"), Severity::Low);
+        self.push_event(
+            now,
+            "scan",
+            &format!("Network scan failed: {err}"),
+            Severity::Low,
+        );
     }
 
     pub fn apply_scan_report(&mut self, report: &ScanReport) {
@@ -2479,7 +2544,10 @@ impl Analyzer {
             if active {
                 *device_active_flows.entry(f.device_ip).or_insert(0) += 1;
                 if f.direction != "lan" || f.device_ip != f.peer_ip {
-                    device_peers.entry(f.device_ip).or_default().insert(f.peer_ip);
+                    device_peers
+                        .entry(f.device_ip)
+                        .or_default()
+                        .insert(f.peer_ip);
                 }
             }
             total_packets = total_packets.saturating_add(f.packets);
@@ -2541,11 +2609,7 @@ impl Analyzer {
             let display_name = dev
                 .hostname
                 .clone()
-                .or_else(|| {
-                    dev.vendor
-                        .as_ref()
-                        .map(|v| format!("{} ({})", v, dev.ip))
-                })
+                .or_else(|| dev.vendor.as_ref().map(|v| format!("{} ({})", v, dev.ip)))
                 .unwrap_or_else(|| "Unknown device".to_owned());
             dev_names.insert(dev.ip, display_name.clone());
             let (down_rate, up_rate) = rate_from_dev_buckets(dev, now);
@@ -2576,11 +2640,7 @@ impl Analyzer {
                 evidence.push(format!("Hostname: {h}"));
             }
             if let Some(m) = &dev.mac {
-                let rnd = if dev.random_mac {
-                    " (randomized)"
-                } else {
-                    ""
-                };
+                let rnd = if dev.random_mac { " (randomized)" } else { "" };
                 evidence.push(format!("MAC: {m}{rnd}"));
             }
             if !dev.open_ports.is_empty() {
@@ -2757,7 +2817,10 @@ impl Analyzer {
             .iter()
             .filter(|d| d.risk_level == RiskLevel::Ok)
             .count();
-        let findings_high = findings_sorted.iter().filter(|f| f.severity.rank() >= 3).count();
+        let findings_high = findings_sorted
+            .iter()
+            .filter(|f| f.severity.rank() >= 3)
+            .count();
         let findings_total = findings_sorted.len();
         let bytes_total: u64 = devices
             .iter()
@@ -2785,7 +2848,8 @@ impl Analyzer {
 
         let age = (now - self.capture_started_wall).max(0.5);
         let capture_packets = self.packets_seen;
-        let (global_down, global_up) = global_rates(&self.global_buckets, now, self.capture_started_wall);
+        let (global_down, global_up) =
+            global_rates(&self.global_buckets, now, self.capture_started_wall);
         let gpackets: u64 = self
             .global_buckets
             .iter()
@@ -2847,7 +2911,11 @@ impl Analyzer {
             totals: Totals {
                 devices: device_count,
                 online,
-                flows_active: self.flows.values().filter(|f| f.last_ts >= now - 60.0).count() as u32,
+                flows_active: self
+                    .flows
+                    .values()
+                    .filter(|f| f.last_ts >= now - 60.0)
+                    .count() as u32,
                 flows_total: self.next_flow_id.saturating_sub(1),
                 bytes_total,
                 down_mbps: down_now,
@@ -2871,11 +2939,7 @@ impl Analyzer {
 fn rate_from_dev_buckets(dev: &DeviceState, now: f64) -> (f32, f32) {
     let cur = now.floor() as i64;
     let age = (now - dev.first_seen).max(0.0);
-    let span = if age < 1.5 {
-        age.max(0.5)
-    } else {
-        2.0
-    };
+    let span = if age < 1.5 { age.max(0.5) } else { 2.0 };
     let mut down = 0u64;
     let mut up = 0u64;
     if age < 1.5 {
@@ -2896,18 +2960,10 @@ fn rate_from_dev_buckets(dev: &DeviceState, now: f64) -> (f32, f32) {
     (d.max(0.0), u.max(0.0))
 }
 
-fn global_rates(
-    buckets: &BTreeMap<i64, DevBucket>,
-    now: f64,
-    capture_started: f64,
-) -> (f32, f32) {
+fn global_rates(buckets: &BTreeMap<i64, DevBucket>, now: f64, capture_started: f64) -> (f32, f32) {
     let cur = now.floor() as i64;
     let age = (now - capture_started).max(0.0);
-    let span = if age < 1.5 {
-        age.max(0.5)
-    } else {
-        2.0
-    };
+    let span = if age < 1.5 { age.max(0.5) } else { 2.0 };
     let mut down = 0u64;
     let mut up = 0u64;
     if age < 1.5 {
@@ -2929,7 +2985,11 @@ fn global_rates(
 }
 
 /// Convenience wrapper for tests/offline analysis.
-pub fn analyze_pcap(path: &std::path::Path, extra_cidrs: &[String], seed: u32) -> Result<Analyzer, String> {
+pub fn analyze_pcap(
+    path: &std::path::Path,
+    extra_cidrs: &[String],
+    seed: u32,
+) -> Result<Analyzer, String> {
     let ctx = NetworkContext::from_system(extra_cidrs);
     let mut a = Analyzer::new(ctx, true, seed);
     a.capture_started_wall = wall_unix();
@@ -3029,7 +3089,10 @@ mod tests {
             .iter()
             .find(|d| d.ip == local)
             .expect("local device exists");
-        assert_eq!(dev.bytes_up, 0, "own scan traffic is excluded from device totals");
+        assert_eq!(
+            dev.bytes_up, 0,
+            "own scan traffic is excluded from device totals"
+        );
     }
 
     #[test]
@@ -3039,7 +3102,12 @@ mod tests {
         let local = Ipv4Addr::new(192, 168, 1, 10);
         for i in 0..(MAX_FLOWS as u32 + 400) {
             let peer = Ipv4Addr::new(198, 51, 100 + ((i / 60000) % 200) as u8, (i % 250) as u8);
-            let mut p = syn(now + i as f64 * 0.00001, local, peer, 1024 + (i % 60000) as u16);
+            let mut p = syn(
+                now + i as f64 * 0.00001,
+                local,
+                peer,
+                1024 + (i % 60000) as u16,
+            );
             p.src_port = 1024 + (i % 60000) as u16;
             p.dst_port = 443;
             p.ts_ns = ((now + i as f64 * 0.00001) * 1e9) as u64;

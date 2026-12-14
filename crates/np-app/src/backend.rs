@@ -26,17 +26,72 @@ pub struct EngineBackend {
     extra_cidrs: Arc<Vec<String>>,
 }
 
+fn iface_is_virtual(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "docker",
+        "veth",
+        "br-",
+        "virbr",
+        "lxc",
+        "lxd",
+        "cni",
+        "flannel",
+        "podman",
+        "tailscale",
+        "zt",
+        "wg",
+        "tun",
+        "tap",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+fn ipv4_in_subnet(ip: Ipv4Addr, netmask: Ipv4Addr, target: Ipv4Addr) -> bool {
+    let mask = u32::from(netmask);
+    (u32::from(ip) & mask) == (u32::from(target) & mask)
+}
+
+/// Pick the interface carrying the default route when possible. Container and
+/// VPN bridges can be up with an IPv4 address but see no LAN traffic, so they
+/// must never shadow the real uplink.
 fn pick_interface() -> Option<String> {
     let interfaces = scanner::list_interfaces();
-    if let Some(iface) = interfaces
+    let gateway = scanner::default_gateway();
+    if let Some(gw) = gateway {
+        for iface in &interfaces {
+            if !iface.is_up || iface.is_loopback {
+                continue;
+            }
+            for (idx, ip) in iface.ipv4.iter().enumerate() {
+                let mask = iface
+                    .netmask
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(Ipv4Addr::new(255, 255, 255, 255));
+                if ipv4_in_subnet(*ip, mask, gw) {
+                    return Some(iface.name.clone());
+                }
+            }
+        }
+    }
+    let mut candidates: Vec<&scanner::InterfaceInfo> = interfaces
         .iter()
-        .find(|i| i.is_up && !i.is_loopback && !i.ipv4.is_empty())
-    {
-        return Some(iface.name.clone());
+        .filter(|i| i.is_up && !i.is_loopback && !i.ipv4.is_empty())
+        .collect();
+    candidates.sort_by_key(|i| {
+        (
+            iface_is_virtual(&i.name),
+            i.ipv4.iter().all(|ip| ip.is_link_local()),
+            i.name.clone(),
+        )
+    });
+    if let Some(iface) = candidates.first() {
+        return Some((*iface).name.clone());
     }
     interfaces
         .iter()
-        .find(|i| i.is_up && !i.is_loopback)
+        .find(|i| i.is_up && !i.is_loopback && !iface_is_virtual(&i.name))
+        .or_else(|| interfaces.iter().find(|i| i.is_up && !i.is_loopback))
         .map(|i| i.name.clone())
 }
 
@@ -70,7 +125,9 @@ impl EngineBackend {
                 }
                 i
             }
-            None => pick_interface().ok_or_else(|| "no active network interface found".to_owned())?,
+            None => {
+                pick_interface().ok_or_else(|| "no active network interface found".to_owned())?
+            }
         };
         let ctx = NetworkContext::from_system(&extra_cidrs);
         let mut analyzer = Analyzer::new(ctx, false, seed);
@@ -110,9 +167,7 @@ impl EngineBackend {
         }
         let ctx = NetworkContext::from_system(&extra_cidrs);
         let mut analyzer = Analyzer::new(ctx, true, seed);
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         analyzer.setup_capture("replay", "pcap", file_name, true);
         let shared = Arc::new(Mutex::new(analyzer));
         let capture_stop = Arc::new(AtomicBool::new(false));
@@ -267,7 +322,10 @@ impl Drop for EngineBackend {
             }
         }
         {
-            let mut guard = self.capture_thread.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = self
+                .capture_thread
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
             }
@@ -420,12 +478,18 @@ mod tests {
             (Ipv4Addr::new(192, 168, 1, 0), 24),
             (Ipv4Addr::new(10, 0, 0, 0), 8),
         ];
-        assert_eq!(scan_hint(&subnets, &["172.16.0.0/12".to_owned()]), "192.168.1.0/24, 10.0.0.0/8");
+        assert_eq!(
+            scan_hint(&subnets, &["172.16.0.0/12".to_owned()]),
+            "192.168.1.0/24, 10.0.0.0/8"
+        );
     }
 
     #[test]
     fn scan_hint_falls_back_to_extra_cidrs() {
-        assert_eq!(scan_hint(&[], &["172.16.0.0/12".to_owned()]), "172.16.0.0/12");
+        assert_eq!(
+            scan_hint(&[], &["172.16.0.0/12".to_owned()]),
+            "172.16.0.0/12"
+        );
         assert_eq!(scan_hint(&[], &[]), "");
     }
 

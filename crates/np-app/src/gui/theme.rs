@@ -1,9 +1,10 @@
-//! Drafting-sheet palette and typography for networkpanda.
+//! Packet-bench palette and typography for networkpanda.
 //!
-//! The interface is a network schematic on cool drafting paper: blue-grey
-//! neutrals, ink text, one cobalt accent for links and actions, and reserved
-//! state inks. Archivo carries every label, address and figure so tables read
-//! as one drawing; no monospace costume.
+//! Ground: soldermask plum-black (`BG`) — a dark room instrument, not a grey
+//! terminal. Trace: phosphor acid-lime (`CYAN`) for actions, selection and
+//! download traffic; copper (`MAGENTA`) for upload. Bone text sits on tinted
+//! plum surfaces with even hairlines instead of shadowed cards. Archivo is the
+//! single family, weighted for structure; no monospace costume.
 
 use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
@@ -11,31 +12,31 @@ use egui::{
 };
 use std::sync::Arc;
 
-// Surfaces: cool drafting paper, not cream.
-pub const BG: Color32 = Color32::from_rgb(0xF1, 0xF4, 0xF7);
-pub const DEEP: Color32 = Color32::from_rgb(0xE4, 0xEA, 0xF0);
-pub const PANEL: Color32 = Color32::from_rgb(0xFC, 0xFD, 0xFE);
-pub const PANEL2: Color32 = Color32::from_rgb(0xF7, 0xF9, 0xFB);
-pub const RAISED: Color32 = Color32::from_rgb(0xE8, 0xEE, 0xF4);
-pub const BORDER: Color32 = Color32::from_rgb(0xC8, 0xD3, 0xDD);
-pub const GRID: Color32 = Color32::from_rgb(0xDD, 0xE5, 0xEC);
+// Surfaces: plum-tinted darkness, stepped by lightness rather than shadow.
+pub const BG: Color32 = Color32::from_rgb(0x12, 0x0D, 0x14);
+pub const DEEP: Color32 = Color32::from_rgb(0x0C, 0x08, 0x0E);
+pub const PANEL: Color32 = Color32::from_rgb(0x19, 0x12, 0x1C);
+pub const PANEL2: Color32 = Color32::from_rgb(0x1E, 0x15, 0x21);
+pub const RAISED: Color32 = Color32::from_rgb(0x29, 0x1D, 0x2C);
+pub const BORDER: Color32 = Color32::from_rgb(0x3A, 0x2A, 0x3E);
+pub const GRID: Color32 = Color32::from_rgb(0x2A, 0x1E, 0x2D);
 
-// Ink.
-pub const TEXT: Color32 = Color32::from_rgb(0x10, 0x1A, 0x23);
-pub const DIM: Color32 = Color32::from_rgb(0x43, 0x51, 0x5F);
-pub const FAINT: Color32 = Color32::from_rgb(0x5E, 0x6C, 0x7A);
+// Ink: warm bone, never pure white.
+pub const TEXT: Color32 = Color32::from_rgb(0xF2, 0xEB, 0xE6);
+pub const DIM: Color32 = Color32::from_rgb(0xC4, 0xB3, 0xBD);
+pub const FAINT: Color32 = Color32::from_rgb(0x9A, 0x84, 0x92);
 
-// State and data inks; all pass AA on PANEL and BG.
-pub const CYAN: Color32 = Color32::from_rgb(0x16, 0x54, 0xA3); // cobalt: links, actions, down traffic
-pub const MAGENTA: Color32 = Color32::from_rgb(0xAE, 0x3F, 0x20); // upload / streaming
-pub const LIME: Color32 = Color32::from_rgb(0x26, 0x6B, 0x44); // ok
-pub const AMBER: Color32 = Color32::from_rgb(0x7F, 0x56, 0x00); // medium
-pub const RED: Color32 = Color32::from_rgb(0xAF, 0x23, 0x1B); // critical
-pub const ORANGE: Color32 = Color32::from_rgb(0xAB, 0x4A, 0x0E); // high
-pub const VIOLET: Color32 = Color32::from_rgb(0x55, 0x46, 0x96); // dns
-pub const BLUE: Color32 = Color32::from_rgb(0x16, 0x54, 0xA3); // info / web
-pub const SKY: Color32 = Color32::from_rgb(0x17, 0x6A, 0x80); // file transfer
-pub const MINT: Color32 = Color32::from_rgb(0x2A, 0x6E, 0x66); // voip
+// Signal inks. All pass AA on BG, PANEL and RAISED.
+pub const CYAN: Color32 = Color32::from_rgb(0xD3, 0xF3, 0x6A); // acid lime: actions, links, download
+pub const MAGENTA: Color32 = Color32::from_rgb(0xFF, 0x8E, 0x63); // copper: upload / streaming
+pub const LIME: Color32 = Color32::from_rgb(0xA6, 0xDC, 0x7A); // ok
+pub const AMBER: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E); // watch / medium
+pub const RED: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x7A); // critical
+pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x5C); // high
+pub const VIOLET: Color32 = Color32::from_rgb(0xB4, 0x9B, 0xF2); // dns
+pub const BLUE: Color32 = Color32::from_rgb(0x8C, 0xB8, 0xE8); // info / web
+pub const SKY: Color32 = Color32::from_rgb(0x6F, 0xC7, 0xB8); // file transfer
+pub const MINT: Color32 = Color32::from_rgb(0x6F, 0xC7, 0xB8); // voip
 
 /// Fully transparent version of a colour, keeping RGB intact (safe for painter blending).
 pub fn alpha(c: Color32, a: u8) -> Color32 {
@@ -121,20 +122,20 @@ pub fn severity_color(sev: np_core::model::Severity) -> Color32 {
 /// Distinct colour per traffic class. Paired with a readable label everywhere.
 pub fn class_color(label: &str) -> Color32 {
     match label.to_ascii_lowercase().as_str() {
-        "web" => CYAN,
-        "http" => BLUE,
+        "web" => BLUE,
+        "http" => Color32::from_rgb(0x9E, 0xC9, 0xF2),
         "dns" => VIOLET,
         "ssh" => LIME,
-        "remote" => AMBER,
+        "remote" => ORANGE,
         "file-transfer" | "file_transfer" | "filetransfer" => SKY,
         "streaming" => MAGENTA,
-        "voip" => MINT,
-        "gaming" => RED,
-        "chat" => Color32::from_rgb(0x2D, 0x6F, 0x7A),
-        "p2p" => Color32::from_rgb(0x7A, 0x4E, 0x8A),
-        "scanning" => Color32::from_rgb(0x9E, 0x2F, 0x2A),
-        "iot" => Color32::from_rgb(0x5C, 0x6E, 0x1F),
-        "email" => Color32::from_rgb(0x8A, 0x5A, 0x1F),
+        "voip" => Color32::from_rgb(0x7D, 0xD8, 0xC4),
+        "gaming" => Color32::from_rgb(0xF0, 0x9A, 0xB8),
+        "chat" => Color32::from_rgb(0x8F, 0xCF, 0xD8),
+        "p2p" => Color32::from_rgb(0xC3, 0xA6, 0xF5),
+        "scanning" => Color32::from_rgb(0xFF, 0x8B, 0x6B),
+        "iot" => Color32::from_rgb(0xE6, 0xC2, 0x5C),
+        "email" => Color32::from_rgb(0xE0, 0xA8, 0x78),
         _ => DIM,
     }
 }
@@ -142,16 +143,30 @@ pub fn class_color(label: &str) -> Color32 {
 pub fn install_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
 
-    let archivo_regular = FontData::from_static(include_bytes!("../../../../assets/fonts/Archivo-Regular.ttf"));
-    let archivo_medium = FontData::from_static(include_bytes!("../../../../assets/fonts/Archivo-Medium.ttf"));
-    let archivo_semibold =
-        FontData::from_static(include_bytes!("../../../../assets/fonts/Archivo-SemiBold.ttf"));
-    let archivo_bold = FontData::from_static(include_bytes!("../../../../assets/fonts/Archivo-Bold.ttf"));
+    let archivo_regular = FontData::from_static(include_bytes!(
+        "../../../../assets/fonts/Archivo-Regular.ttf"
+    ));
+    let archivo_medium = FontData::from_static(include_bytes!(
+        "../../../../assets/fonts/Archivo-Medium.ttf"
+    ));
+    let archivo_semibold = FontData::from_static(include_bytes!(
+        "../../../../assets/fonts/Archivo-SemiBold.ttf"
+    ));
+    let archivo_bold =
+        FontData::from_static(include_bytes!("../../../../assets/fonts/Archivo-Bold.ttf"));
 
-    fonts.font_data.insert("np_archivo".to_owned(), Arc::new(archivo_regular));
-    fonts.font_data.insert("np_archivo_md".to_owned(), Arc::new(archivo_medium));
-    fonts.font_data.insert("np_archivo_sb".to_owned(), Arc::new(archivo_semibold));
-    fonts.font_data.insert("np_archivo_bd".to_owned(), Arc::new(archivo_bold));
+    fonts
+        .font_data
+        .insert("np_archivo".to_owned(), Arc::new(archivo_regular));
+    fonts
+        .font_data
+        .insert("np_archivo_md".to_owned(), Arc::new(archivo_medium));
+    fonts
+        .font_data
+        .insert("np_archivo_sb".to_owned(), Arc::new(archivo_semibold));
+    fonts
+        .font_data
+        .insert("np_archivo_bd".to_owned(), Arc::new(archivo_bold));
 
     let fallbacks: Vec<String> = ["NotoEmoji-Regular", "emoji-icon-font", "egui-icons"]
         .iter()
@@ -169,15 +184,31 @@ pub fn install_fonts(ctx: &Context) {
         v
     };
 
-    fonts.families.insert(FontFamily::Proportional, chain("np_archivo"));
-    fonts.families.insert(FontFamily::Monospace, chain("np_archivo_md"));
-    fonts.families.insert(display_family(), chain("np_archivo_bd"));
+    fonts
+        .families
+        .insert(FontFamily::Proportional, chain("np_archivo"));
+    fonts
+        .families
+        .insert(FontFamily::Monospace, chain("np_archivo_md"));
+    fonts
+        .families
+        .insert(display_family(), chain("np_archivo_bd"));
     fonts.families.insert(sans_family(), chain("np_archivo"));
-    fonts.families.insert(sans_md_family(), chain("np_archivo_md"));
-    fonts.families.insert(sans_sb_family(), chain("np_archivo_sb"));
-    fonts.families.insert(sans_bd_family(), chain("np_archivo_bd"));
-    fonts.families.insert(data_md_family(), chain("np_archivo_sb"));
-    fonts.families.insert(data_bd_family(), chain("np_archivo_bd"));
+    fonts
+        .families
+        .insert(sans_md_family(), chain("np_archivo_md"));
+    fonts
+        .families
+        .insert(sans_sb_family(), chain("np_archivo_sb"));
+    fonts
+        .families
+        .insert(sans_bd_family(), chain("np_archivo_bd"));
+    fonts
+        .families
+        .insert(data_md_family(), chain("np_archivo_sb"));
+    fonts
+        .families
+        .insert(data_bd_family(), chain("np_archivo_bd"));
 
     ctx.set_fonts(fonts);
 }
@@ -186,13 +217,9 @@ pub fn apply_style(ctx: &Context) {
     let mut style = (*ctx.global_style()).clone();
 
     style.text_styles.insert(TextStyle::Body, sans(13.0));
-    style
-        .text_styles
-        .insert(TextStyle::Button, sans_md(12.0));
+    style.text_styles.insert(TextStyle::Button, sans_md(12.0));
     style.text_styles.insert(TextStyle::Small, sans(10.5));
-    style
-        .text_styles
-        .insert(TextStyle::Monospace, data(12.0));
+    style.text_styles.insert(TextStyle::Monospace, data(12.0));
     style.text_styles.insert(TextStyle::Heading, display(17.0));
 
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -206,8 +233,8 @@ pub fn apply_style(ctx: &Context) {
     style.spacing.scroll.foreground_color = false;
     style.animation_time = 0.12;
 
-    let mut v = Visuals::light();
-    v.dark_mode = false;
+    let mut v = Visuals::dark();
+    v.dark_mode = true;
     v.override_text_color = Some(TEXT);
     v.panel_fill = BG;
     v.window_fill = PANEL;
@@ -237,12 +264,12 @@ pub fn apply_style(ctx: &Context) {
 
     v.widgets.hovered.bg_fill = RAISED;
     v.widgets.hovered.weak_bg_fill = RAISED;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, alpha(CYAN, 200));
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, alpha(CYAN, 180));
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
     v.widgets.hovered.corner_radius = CornerRadius::same(2);
 
-    v.widgets.active.bg_fill = Color32::from_rgb(0xDD, 0xE6, 0xF0);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0xDD, 0xE6, 0xF0);
+    v.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x24, 0x36);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x33, 0x24, 0x36);
     v.widgets.active.bg_stroke = Stroke::new(1.0, CYAN);
     v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
     v.widgets.active.corner_radius = CornerRadius::same(2);
