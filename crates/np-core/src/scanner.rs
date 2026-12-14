@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::os::raw::{c_char, c_int, c_uint, c_ushort, c_void};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -108,6 +109,8 @@ pub struct ScanOptions {
     pub reverse_dns: bool,
     pub timeout_ms: u64,
     pub enrich: bool,
+    /// Cooperative cancellation flag. Workers poll this and return partial results.
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 impl Default for ScanOptions {
@@ -122,7 +125,28 @@ impl Default for ScanOptions {
             reverse_dns: true,
             timeout_ms: 300,
             enrich: true,
+            stop: None,
         }
+    }
+}
+
+fn stop_requested(stop: Option<&Arc<AtomicBool>>) -> bool {
+    stop.map(|s| s.load(Ordering::Relaxed)).unwrap_or(false)
+}
+
+/// Sleep in short slices, returning true as soon as `stop` becomes set.
+fn sleep_with_stop(duration: Duration, stop: Option<&Arc<AtomicBool>>) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if stop_requested(stop) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(remaining.min(Duration::from_millis(25)));
     }
 }
 
@@ -1107,6 +1131,7 @@ fn run_tcp_discovery(
     candidates: &[Ipv4Addr],
     timeout: Duration,
     discovered: &Mutex<HashSet<Ipv4Addr>>,
+    stop: Option<&Arc<AtomicBool>>,
 ) -> HashMap<Ipv4Addr, Vec<u16>> {
     let queue: Mutex<VecDeque<Ipv4Addr>> = Mutex::new(candidates.iter().copied().collect());
     let found: Mutex<HashMap<Ipv4Addr, Vec<u16>>> = Mutex::new(HashMap::new());
@@ -1114,6 +1139,9 @@ fn run_tcp_discovery(
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if stop_requested(stop) {
+                    break;
+                }
                 let ip = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     match q.pop_front() {
@@ -1128,6 +1156,9 @@ fn run_tcp_discovery(
                     }
                 }
                 for &port in FIRST_PASS_PORTS.iter() {
+                    if stop_requested(stop) {
+                        break;
+                    }
                     let addr = SocketAddr::V4(SocketAddrV4::new(ip, port));
                     if TcpStream::connect_timeout(&addr, timeout).is_ok() {
                         {
@@ -1161,7 +1192,10 @@ fn ping_command_available() -> bool {
         .is_ok()
 }
 
-fn ping_alive(ip: Ipv4Addr) -> bool {
+fn ping_alive(ip: Ipv4Addr, stop: Option<&Arc<AtomicBool>>) -> bool {
+    if stop_requested(stop) {
+        return false;
+    }
     let mut child = match Command::new("ping")
         .arg("-c")
         .arg("1")
@@ -1182,12 +1216,12 @@ fn ping_alive(ip: Ipv4Addr) -> bool {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || stop_requested(stop) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return false;
                 }
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(25));
             }
             Err(_) => {
                 let _ = child.kill();
@@ -1202,12 +1236,16 @@ fn run_ping_discovery(
     candidates: &[Ipv4Addr],
     discovered: &Mutex<HashSet<Ipv4Addr>>,
     ping_found: &Mutex<Vec<Ipv4Addr>>,
+    stop: Option<&Arc<AtomicBool>>,
 ) {
     let queue: Mutex<VecDeque<Ipv4Addr>> = Mutex::new(candidates.iter().copied().collect());
     let workers = 24.min(candidates.len().max(1));
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if stop_requested(stop) {
+                    break;
+                }
                 let ip = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     match q.pop_front() {
@@ -1221,7 +1259,7 @@ fn run_ping_discovery(
                         continue;
                     }
                 }
-                if ping_alive(ip) {
+                if ping_alive(ip, stop) {
                     {
                         let mut seen = discovered.lock().unwrap_or_else(|e| e.into_inner());
                         seen.insert(ip);
@@ -1238,16 +1276,24 @@ fn run_ping_discovery(
 // Banner grabbing / enrichment
 // ---------------------------------------------------------------------------
 
-fn read_with_deadline(stream: &mut TcpStream, max: usize, deadline: Instant) -> Vec<u8> {
+fn read_with_deadline(
+    stream: &mut TcpStream,
+    max: usize,
+    deadline: Instant,
+    stop: Option<&Arc<AtomicBool>>,
+) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     while buf.len() < max {
+        if stop_requested(stop) {
+            break;
+        }
         let now = Instant::now();
         if now >= deadline {
             break;
         }
         let remaining = deadline.saturating_duration_since(now);
-        let slice = remaining.min(Duration::from_millis(350)).max(Duration::from_millis(1));
+        let slice = remaining.min(Duration::from_millis(100)).max(Duration::from_millis(1));
         let _ = stream.set_read_timeout(Some(slice));
         match stream.read(&mut tmp) {
             Ok(0) => break,
@@ -1331,12 +1377,17 @@ fn handle_passive_response(data: &[u8], port: u16) -> (Option<String>, Option<St
     (None, None)
 }
 
-fn grab_banner(stream: &mut TcpStream, ip: Ipv4Addr, port: u16) -> (Option<String>, Option<String>) {
+fn grab_banner(
+    stream: &mut TcpStream,
+    ip: Ipv4Addr,
+    port: u16,
+    stop: Option<&Arc<AtomicBool>>,
+) -> (Option<String>, Option<String>) {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
 
     if PASSIVE_ONLY_PORTS.contains(&port) || port == 22 {
         let deadline = Instant::now() + Duration::from_millis(300);
-        let data = read_with_deadline(stream, 512, deadline);
+        let data = read_with_deadline(stream, 512, deadline, stop);
         return handle_passive_response(&data, port);
     }
 
@@ -1348,7 +1399,7 @@ fn grab_banner(stream: &mut TcpStream, ip: Ipv4Addr, port: u16) -> (Option<Strin
         let _ = stream.write_all(request.as_bytes());
         let _ = stream.flush();
         let deadline = Instant::now() + Duration::from_millis(500);
-        let data = read_with_deadline(stream, 1024, deadline);
+        let data = read_with_deadline(stream, 1024, deadline, stop);
         return handle_rtsp_response(&data);
     }
 
@@ -1357,18 +1408,19 @@ fn grab_banner(stream: &mut TcpStream, ip: Ipv4Addr, port: u16) -> (Option<Strin
         let _ = stream.write_all(request.as_bytes());
         let _ = stream.flush();
         let deadline = Instant::now() + Duration::from_millis(500);
-        let data = read_with_deadline(stream, 2048, deadline);
+        let data = read_with_deadline(stream, 2048, deadline, stop);
         return handle_http_response(&data);
     }
 
     let deadline = Instant::now() + Duration::from_millis(300);
-    let data = read_with_deadline(stream, 200, deadline);
+    let data = read_with_deadline(stream, 200, deadline, stop);
     handle_passive_response(&data, port)
 }
 
 fn enrich_hosts(
     host_map: &mut HashMap<Ipv4Addr, ScanHost>,
     timeout: Duration,
+    stop: Option<&Arc<AtomicBool>>,
 ) {
     let mut work: Vec<(Ipv4Addr, u16)> = Vec::new();
     for (ip, host) in host_map.iter() {
@@ -1392,6 +1444,9 @@ fn enrich_hosts(
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if stop_requested(stop) {
+                    break;
+                }
                 let item = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     match q.pop_front() {
@@ -1400,9 +1455,12 @@ fn enrich_hosts(
                     }
                 };
                 let (ip, port) = item;
+                if stop_requested(stop) {
+                    break;
+                }
                 let addr = SocketAddr::V4(SocketAddrV4::new(ip, port));
                 if let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) {
-                    let (banner, service) = grab_banner(&mut stream, ip, port);
+                    let (banner, service) = grab_banner(&mut stream, ip, port, stop);
                     let mut res = results.lock().unwrap_or_else(|e| e.into_inner());
                     res.push((ip, port, banner, service));
                 }
@@ -1463,11 +1521,14 @@ fn apply_ssdp_info(host_map: &mut HashMap<Ipv4Addr, ScanHost>, info: SsdpInfo) {
     }
 }
 
-fn active_ssdp(host_map: &mut HashMap<Ipv4Addr, ScanHost>) {
+fn active_ssdp(host_map: &mut HashMap<Ipv4Addr, ScanHost>, stop: Option<&Arc<AtomicBool>>) {
+    if stop_requested(stop) {
+        return;
+    }
     let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
         return;
     };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
     let search = build_ssdp_search();
     if socket
         .send_to(search.as_bytes(), "239.255.255.250:1900")
@@ -1479,12 +1540,19 @@ fn active_ssdp(host_map: &mut HashMap<Ipv4Addr, ScanHost>) {
     let mut buf = [0u8; 4096];
     let mut responses = 0usize;
     while responses < 256 {
+        if stop_requested(stop) {
+            break;
+        }
         let now = Instant::now();
         if now >= deadline {
             break;
         }
         let remaining = deadline.saturating_duration_since(now);
-        let _ = socket.set_read_timeout(Some(remaining.min(Duration::from_millis(250)).max(Duration::from_millis(1))));
+        let _ = socket.set_read_timeout(Some(
+            remaining
+                .min(Duration::from_millis(50))
+                .max(Duration::from_millis(1)),
+        ));
         match socket.recv_from(&mut buf) {
             Ok((n, addr)) => {
                 let SocketAddr::V4(v4) = addr else {
@@ -1532,33 +1600,48 @@ fn mdns_services() -> [&'static str; 18] {
     ]
 }
 
-fn active_mdns(host_map: &mut HashMap<Ipv4Addr, ScanHost>) {
+fn active_mdns(host_map: &mut HashMap<Ipv4Addr, ScanHost>, stop: Option<&Arc<AtomicBool>>) {
+    if stop_requested(stop) {
+        return;
+    }
     let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
         return;
     };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
     let target = "224.0.0.251:5353";
     let services = mdns_services();
     let start = Instant::now();
     for (idx, service) in services.iter().enumerate() {
+        if stop_requested(stop) {
+            return;
+        }
         let query = build_mdns_query(service);
         if socket.send_to(&query, target).is_err() {
             return;
         }
-        if idx + 1 < services.len() {
-            thread::sleep(Duration::from_millis(15));
+        if idx + 1 < services.len()
+            && sleep_with_stop(Duration::from_millis(15), stop)
+        {
+            return;
         }
     }
     let deadline = start + Duration::from_millis(1750);
     let mut buf = [0u8; 9000];
     let mut collected: Vec<(MdnsRecord, Ipv4Addr)> = Vec::new();
     while collected.len() < 2000 {
+        if stop_requested(stop) {
+            break;
+        }
         let now = Instant::now();
         if now >= deadline {
             break;
         }
         let remaining = deadline.saturating_duration_since(now);
-        let _ = socket.set_read_timeout(Some(remaining.min(Duration::from_millis(200)).max(Duration::from_millis(1))));
+        let _ = socket.set_read_timeout(Some(
+            remaining
+                .min(Duration::from_millis(50))
+                .max(Duration::from_millis(1)),
+        ));
         match socket.recv_from(&mut buf) {
             Ok((n, addr)) => {
                 let SocketAddr::V4(v4) = addr else {
@@ -1635,7 +1718,13 @@ fn reverse_lookup(ip: Ipv4Addr) -> Option<String> {
     }
 }
 
-fn apply_reverse_dns(host_map: &mut HashMap<Ipv4Addr, ScanHost>) {
+fn apply_reverse_dns(
+    host_map: &mut HashMap<Ipv4Addr, ScanHost>,
+    stop: Option<&Arc<AtomicBool>>,
+) {
+    if stop_requested(stop) {
+        return;
+    }
     let targets: Vec<Ipv4Addr> = host_map
         .values()
         .filter(|h| h.hostname.is_none() && !h.ip.is_loopback())
@@ -1646,49 +1735,65 @@ fn apply_reverse_dns(host_map: &mut HashMap<Ipv4Addr, ScanHost>) {
     }
     let total = targets.len();
     let (tx, rx) = mpsc::channel::<(Ipv4Addr, Option<String>)>();
-    let queue: Arc<Mutex<VecDeque<Ipv4Addr>>> =
-        Arc::new(Mutex::new(targets.iter().copied().collect()));
+    let queue: Mutex<VecDeque<Ipv4Addr>> = Mutex::new(targets.into_iter().collect());
     let workers = 16.min(total);
-    for _ in 0..workers {
-        let q = Arc::clone(&queue);
-        let tx = tx.clone();
-        thread::spawn(move || loop {
-            let ip = {
-                let mut guard = q.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.pop_front() {
-                    Some(ip) => ip,
-                    None => break,
-                }
-            };
-            let name = reverse_lookup(ip);
-            if tx.send((ip, name)).is_err() {
-                break;
-            }
-        });
-    }
-    drop(tx);
+    let cancel = AtomicBool::new(false);
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut remaining = total;
-    while remaining > 0 {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        match rx.recv_timeout(deadline.saturating_duration_since(now)) {
-            Ok((ip, Some(name))) => {
-                if let Some(host) = host_map.get_mut(&ip) {
-                    if host.hostname.is_none() {
-                        host.hostname = Some(name);
-                    }
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let q = &queue;
+            let tx = tx.clone();
+            let cancel_ref = &cancel;
+            scope.spawn(move || loop {
+                if cancel_ref.load(Ordering::Relaxed) || stop_requested(stop) {
+                    break;
                 }
-                remaining -= 1;
-            }
-            Ok((_ip, None)) => {
-                remaining -= 1;
-            }
-            Err(_) => break,
+                let ip = {
+                    let mut guard = q.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.pop_front() {
+                        Some(ip) => ip,
+                        None => break,
+                    }
+                };
+                let name = reverse_lookup(ip);
+                if tx.send((ip, name)).is_err() {
+                    break;
+                }
+            });
         }
-    }
+        drop(tx);
+        while remaining > 0 {
+            if stop_requested(stop) {
+                cancel.store(true, Ordering::Relaxed);
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                cancel.store(true, Ordering::Relaxed);
+                break;
+            }
+            let wait = deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(50));
+            match rx.recv_timeout(wait) {
+                Ok((ip, Some(name))) => {
+                    if let Some(host) = host_map.get_mut(&ip) {
+                        if host.hostname.is_none() {
+                            host.hostname = Some(name);
+                        }
+                    }
+                    remaining -= 1;
+                }
+                Ok((_ip, None)) => {
+                    remaining -= 1;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        cancel.store(true, Ordering::Relaxed);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1858,15 +1963,25 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         notes.push("no IPv4 subnets discovered".to_string());
     }
 
+    let stop = opts.stop.as_ref();
+    let mut canceled = false;
     let mut candidate_set: HashSet<Ipv4Addr> = HashSet::new();
     let mut extra_candidates: HashSet<Ipv4Addr> = HashSet::new();
-    for subnet in &subnets {
+    'candidates: for subnet in &subnets {
+        if stop_requested(stop) {
+            canceled = true;
+            break;
+        }
         let hosts = subnet_hosts(
             subnet.network,
             subnet.prefix_len,
             opts.max_hosts_per_subnet,
         );
         for ip in hosts {
+            if stop_requested(stop) {
+                canceled = true;
+                break 'candidates;
+            }
             candidate_set.insert(ip);
             if subnet.from_extra {
                 extra_candidates.insert(ip);
@@ -1879,28 +1994,37 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
 
-    let ping_ok = opts.ping && !candidates.is_empty() && ping_command_available();
-    if opts.ping && !ping_ok {
-        notes.push("ping command unavailable; skipping ping sweep".to_string());
-    }
-
-    let tcp_found = thread::scope(|scope| {
-        let ping_handle = if ping_ok {
-            let discovered_ref = &discovered;
-            let ping_found_ref = &ping_found;
-            let candidates_ref = &candidates;
-            Some(scope.spawn(move || {
-                run_ping_discovery(candidates_ref, discovered_ref, ping_found_ref);
-            }))
-        } else {
-            None
-        };
-        let tcp = run_tcp_discovery(&candidates, timeout, &discovered);
-        if let Some(handle) = ping_handle {
-            let _ = handle.join();
+    let ping_ok = if !canceled && !stop_requested(stop) && opts.ping && !candidates.is_empty() {
+        let ok = ping_command_available();
+        if !ok {
+            notes.push("ping command unavailable; skipping ping sweep".to_string());
         }
-        tcp
-    });
+        ok
+    } else {
+        false
+    };
+
+    let tcp_found = if canceled || stop_requested(stop) {
+        HashMap::new()
+    } else {
+        thread::scope(|scope| {
+            let ping_handle = if ping_ok {
+                let discovered_ref = &discovered;
+                let ping_found_ref = &ping_found;
+                let candidates_ref = &candidates;
+                Some(scope.spawn(move || {
+                    run_ping_discovery(candidates_ref, discovered_ref, ping_found_ref, stop);
+                }))
+            } else {
+                None
+            };
+            let tcp = run_tcp_discovery(&candidates, timeout, &discovered, stop);
+            if let Some(handle) = ping_handle {
+                let _ = handle.join();
+            }
+            tcp
+        })
+    };
 
     let mut host_map: HashMap<Ipv4Addr, ScanHost> = HashMap::new();
     for (ip, ports) in tcp_found {
@@ -1955,27 +2079,33 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         .collect();
     apply_arp(&mut host_map, &local_subnets);
 
-    if opts.enrich {
-        enrich_hosts(&mut host_map, timeout);
+    if opts.enrich && !stop_requested(stop) {
+        enrich_hosts(&mut host_map, timeout, stop);
     }
 
     // Pick up ARP entries populated by the enrichment probes as well.
     apply_arp(&mut host_map, &local_subnets);
 
-    if opts.ssdp {
-        active_ssdp(&mut host_map);
+    if opts.ssdp && !stop_requested(stop) {
+        active_ssdp(&mut host_map, stop);
     }
-    if opts.mdns {
-        active_mdns(&mut host_map);
+    if opts.mdns && !stop_requested(stop) {
+        active_mdns(&mut host_map, stop);
     }
-    if opts.reverse_dns {
-        apply_reverse_dns(&mut host_map);
+    if opts.reverse_dns && !stop_requested(stop) {
+        apply_reverse_dns(&mut host_map, stop);
     }
 
     // Ensure extra-CIDR hosts found by SSDP/mDNS/local probes carry the marker.
     for (ip, host) in host_map.iter_mut() {
         if extra_candidates.contains(ip) {
             discover(host, "extra");
+        }
+    }
+
+    if canceled || stop_requested(stop) {
+        if !notes.iter().any(|n| n == "scan canceled") {
+            notes.push("scan canceled".to_string());
         }
     }
 
@@ -1996,36 +2126,48 @@ pub fn quick_scan() -> ScanReport {
 }
 
 pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
+    let stop = opts.stop.as_ref();
+    if stop_requested(stop) {
+        return Vec::new();
+    }
     let Some((network, prefix)) = parse_cidr(cidr) else {
         return Vec::new();
     };
     let hosts = subnet_hosts(network, prefix, opts.max_hosts_per_subnet);
-    if hosts.is_empty() {
+    if hosts.is_empty() || stop_requested(stop) {
         return Vec::new();
     }
     let candidate_set: HashSet<Ipv4Addr> = hosts.iter().copied().collect();
     let timeout = Duration::from_millis(opts.timeout_ms.max(1));
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
-    let ping_ok = opts.ping && ping_command_available();
+    let ping_ok = if !stop_requested(stop) && opts.ping {
+        ping_command_available()
+    } else {
+        false
+    };
 
-    let tcp_found = thread::scope(|scope| {
-        let ping_handle = if ping_ok {
-            let discovered_ref = &discovered;
-            let ping_found_ref = &ping_found;
-            let hosts_ref = &hosts;
-            Some(scope.spawn(move || {
-                run_ping_discovery(hosts_ref, discovered_ref, ping_found_ref);
-            }))
-        } else {
-            None
-        };
-        let tcp = run_tcp_discovery(&hosts, timeout, &discovered);
-        if let Some(handle) = ping_handle {
-            let _ = handle.join();
-        }
-        tcp
-    });
+    let tcp_found = if stop_requested(stop) {
+        HashMap::new()
+    } else {
+        thread::scope(|scope| {
+            let ping_handle = if ping_ok {
+                let discovered_ref = &discovered;
+                let ping_found_ref = &ping_found;
+                let hosts_ref = &hosts;
+                Some(scope.spawn(move || {
+                    run_ping_discovery(hosts_ref, discovered_ref, ping_found_ref, stop);
+                }))
+            } else {
+                None
+            };
+            let tcp = run_tcp_discovery(&hosts, timeout, &discovered, stop);
+            if let Some(handle) = ping_handle {
+                let _ = handle.join();
+            }
+            tcp
+        })
+    };
 
     let mut host_map: HashMap<Ipv4Addr, ScanHost> = HashMap::new();
     for (ip, ports) in tcp_found {
@@ -2039,6 +2181,9 @@ pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
         }
     }
     for ip in ping_found.into_inner().unwrap_or_default() {
+        if stop_requested(stop) {
+            break;
+        }
         let host = host_map.entry(ip).or_insert_with(|| ScanHost {
             ip,
             ..Default::default()
@@ -2052,11 +2197,11 @@ pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
         .collect();
     apply_local_listeners(&mut host_map, &candidate_set, &local_ips);
 
-    if opts.enrich {
-        enrich_hosts(&mut host_map, timeout);
+    if opts.enrich && !stop_requested(stop) {
+        enrich_hosts(&mut host_map, timeout, stop);
     }
-    if opts.reverse_dns {
-        apply_reverse_dns(&mut host_map);
+    if opts.reverse_dns && !stop_requested(stop) {
+        apply_reverse_dns(&mut host_map, stop);
     }
 
     let (hosts, _notes) = finalize_hosts(host_map, Vec::new());
@@ -2071,7 +2216,6 @@ pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn parse_cidr_valid_and_invalid() {
@@ -2393,6 +2537,7 @@ mod tests {
             reverse_dns: false,
             timeout_ms: 200,
             enrich: true,
+            stop: None,
         };
         let report = scan(&opts);
 
@@ -2417,6 +2562,38 @@ mod tests {
         let ips: Vec<Ipv4Addr> = report.hosts.iter().map(|h| h.ip).collect();
         let sorted_ips: Vec<Ipv4Addr> = sorted.iter().map(|h| h.ip).collect();
         assert_eq!(ips, sorted_ips);
+    }
+
+    #[test]
+    fn default_options_have_no_stop_flag() {
+        assert!(ScanOptions::default().stop.is_none());
+    }
+
+    #[test]
+    fn stop_flag_cancels_scan_promptly() {
+        let stop = Arc::new(AtomicBool::new(true));
+        let opts = ScanOptions {
+            extra_cidrs: vec!["10.255.255.0/24".to_string()],
+            ping: false,
+            enrich: false,
+            ssdp: false,
+            mdns: false,
+            reverse_dns: false,
+            stop: Some(stop),
+            ..ScanOptions::default()
+        };
+        let started = Instant::now();
+        let report = scan(&opts);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "canceled scan took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            report.notes.iter().any(|n| n == "scan canceled"),
+            "notes: {:?}",
+            report.notes
+        );
     }
 
     #[test]

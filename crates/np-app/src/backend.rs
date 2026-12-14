@@ -7,6 +7,7 @@ use np_core::ffi;
 use np_core::model::Snapshot;
 use np_core::scanner::{self, ScanOptions};
 use std::io::Read;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 pub struct EngineBackend {
     shared: Arc<Mutex<Analyzer>>,
     scan_busy: Arc<AtomicBool>,
+    scan_stop: Arc<AtomicBool>,
     scan_thread: Mutex<Option<JoinHandle<()>>>,
     capture_stop: Arc<AtomicBool>,
     capture_thread: Mutex<Option<JoinHandle<()>>>,
@@ -92,6 +94,7 @@ impl EngineBackend {
         Ok(Self {
             shared,
             scan_busy: Arc::new(AtomicBool::new(false)),
+            scan_stop: Arc::new(AtomicBool::new(false)),
             scan_thread: Mutex::new(None),
             capture_stop,
             capture_thread: Mutex::new(Some(capture_thread)),
@@ -125,18 +128,16 @@ impl EngineBackend {
                     if stop_c.load(Ordering::Relaxed) {
                         return true;
                     }
-                    if let Ok(mut a) = shared_c.lock() {
-                        a.on_packet(&pkt);
-                    }
+                    let mut a = shared_c.lock().unwrap_or_else(|p| p.into_inner());
+                    a.on_packet(&pkt);
                     false
                 });
-                if let Ok(mut a) = shared_c.lock() {
-                    if let Err(code) = result {
-                        let msg = ffi::capture_error_text(code).to_owned();
-                        a.set_capture_error(&msg);
-                    } else {
-                        a.mark_capture_stopped();
-                    }
+                let mut a = shared_c.lock().unwrap_or_else(|p| p.into_inner());
+                if let Err(code) = result {
+                    let msg = ffi::capture_error_text(code).to_owned();
+                    a.set_capture_error(&msg);
+                } else {
+                    a.mark_capture_stopped();
                 }
             })
             .map_err(|e| format!("could not start replay thread: {e}"))?;
@@ -144,6 +145,7 @@ impl EngineBackend {
         Ok(Self {
             shared,
             scan_busy: Arc::new(AtomicBool::new(false)),
+            scan_stop: Arc::new(AtomicBool::new(false)),
             scan_thread: Mutex::new(None),
             capture_stop,
             capture_thread: Mutex::new(Some(capture_thread)),
@@ -159,13 +161,15 @@ impl EngineBackend {
             let running = self
                 .shared
                 .lock()
-                .map(|a| a.capture_running())
-                .unwrap_or(false);
+                .unwrap_or_else(|p| p.into_inner())
+                .capture_running();
             if !running {
-                if let Ok(mut guard) = self.capture_thread.lock() {
-                    if let Some(handle) = guard.take() {
-                        let _ = handle.join();
-                    }
+                let mut guard = self
+                    .capture_thread
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Some(handle) = guard.take() {
+                    let _ = handle.join();
                 }
                 return true;
             }
@@ -177,10 +181,8 @@ impl EngineBackend {
     }
 
     pub fn capture_error(&self) -> Option<String> {
-        self.shared
-            .lock()
-            .ok()
-            .and_then(|a| a.capture_error().map(|s| s.to_owned()))
+        let guard = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        guard.capture_error().map(|s| s.to_owned())
     }
 
     pub fn is_scan_running(&self) -> bool {
@@ -208,20 +210,29 @@ impl Backend for EngineBackend {
         if self.scan_busy.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.scan_stop.store(false, Ordering::SeqCst);
+        {
+            let mut analyzer = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            let hint = scan_hint(&analyzer.context().subnets, &self.extra_cidrs);
+            analyzer.set_scan_running(&hint);
+        }
         let shared = self.shared.clone();
         let busy = self.scan_busy.clone();
         let extra = self.extra_cidrs.clone();
+        let stop = self.scan_stop.clone();
         let spawned = std::thread::Builder::new()
             .name("np-scan".to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let opts = ScanOptions {
                         extra_cidrs: (*extra).clone(),
+                        stop: Some(stop),
                         ..ScanOptions::default()
                     };
                     scanner::scan(&opts)
                 }));
-                if let Ok(mut analyzer) = shared.lock() {
+                {
+                    let mut analyzer = shared.lock().unwrap_or_else(|p| p.into_inner());
                     match result {
                         Ok(report) => analyzer.apply_scan_report(&report),
                         Err(_) => analyzer.set_scan_error("scan worker crashed"),
@@ -237,9 +248,8 @@ impl Backend for EngineBackend {
             Ok(handle) => *guard = Some(handle),
             Err(e) => {
                 self.scan_busy.store(false, Ordering::SeqCst);
-                if let Ok(mut analyzer) = self.shared.lock() {
-                    analyzer.set_scan_error(&format!("could not start scan worker: {e}"));
-                }
+                let mut analyzer = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+                analyzer.set_scan_error(&format!("could not start scan worker: {e}"));
             }
         }
     }
@@ -248,21 +258,56 @@ impl Backend for EngineBackend {
 impl Drop for EngineBackend {
     fn drop(&mut self) {
         self.capture_stop.store(true, Ordering::SeqCst);
-        if let Ok(mut child) = self.child.lock() {
-            if let Some(c) = child.as_mut() {
+        self.scan_stop.store(true, Ordering::SeqCst);
+        {
+            let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut c) = child.take() {
                 let _ = c.kill();
+                let _ = c.wait();
             }
         }
-        if let Ok(mut guard) = self.capture_thread.lock() {
+        {
+            let mut guard = self.capture_thread.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
             }
         }
-        if let Ok(mut guard) = self.scan_thread.lock() {
+        {
+            let mut guard = self.scan_thread.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
             }
         }
+    }
+}
+
+fn scan_hint(subnets: &[(Ipv4Addr, u8)], extra_cidrs: &[String]) -> String {
+    if !subnets.is_empty() {
+        subnets
+            .iter()
+            .map(|(net, prefix)| format!("{net}/{prefix}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        extra_cidrs.first().cloned().unwrap_or_default()
+    }
+}
+
+fn next_backoff(current: Duration) -> Duration {
+    (current * 2).min(Duration::from_secs(8))
+}
+
+fn sleep_with_stop(stop: &AtomicBool, dur: Duration) -> bool {
+    let deadline = Instant::now() + dur;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
     }
 }
 
@@ -273,63 +318,134 @@ fn capture_live_worker(
     child_slot: Arc<Mutex<Option<Child>>>,
 ) {
     let bin = dumpcap_binary();
-    let mut cmd = Command::new(&bin);
-    cmd.args(["-i", &iface, "-P", "-q", "-w", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!(
-                "live capture unavailable: could not start dumpcap ({e}). Install dumpcap or run with --demo."
-            );
-            if let Ok(mut a) = shared.lock() {
-                a.set_capture_error(&msg);
+    let mut backoff = Duration::from_secs(1);
+    while !stop.load(Ordering::Relaxed) {
+        let mut cmd = Command::new(&bin);
+        cmd.args(["-i", &iface, "-P", "-q", "-w", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(c) => {
+                backoff = Duration::from_secs(1);
+                c
             }
-            return;
+            Err(e) => {
+                let msg = format!(
+                    "live capture unavailable: could not start dumpcap ({e}). Install dumpcap or run with --demo."
+                );
+                {
+                    let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    a.set_capture_error(&msg);
+                }
+                if sleep_with_stop(&stop, backoff) {
+                    break;
+                }
+                backoff = next_backoff(backoff);
+                continue;
+            }
+        };
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            {
+                let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
+                a.set_capture_error("live capture unavailable: dumpcap produced no pipe");
+            }
+            if sleep_with_stop(&stop, backoff) {
+                break;
+            }
+            backoff = next_backoff(backoff);
+            continue;
+        };
+        {
+            let mut slot = child_slot.lock().unwrap_or_else(|p| p.into_inner());
+            *slot = Some(child);
         }
-    };
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        if let Ok(mut a) = shared.lock() {
-            a.set_capture_error("live capture unavailable: dumpcap produced no pipe");
+        {
+            let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
+            a.set_capture_link("dumpcap", Some(&iface));
         }
-        return;
-    };
-    if let Ok(mut slot) = child_slot.lock() {
-        *slot = Some(child);
-    }
-    if let Ok(mut a) = shared.lock() {
-        a.set_capture_link("dumpcap", Some(&iface));
-    }
-    use std::os::fd::AsRawFd;
-    let fd = stdout.as_raw_fd();
-    let result = ffi::capture_stream_fd(fd, |pkt| {
-        if stop.load(Ordering::Relaxed) {
-            return true;
-        }
-        if let Ok(mut a) = shared.lock() {
+        use std::os::fd::AsRawFd;
+        let fd = stdout.as_raw_fd();
+        let result = ffi::capture_stream_fd(fd, |pkt| {
+            if stop.load(Ordering::Relaxed) {
+                return true;
+            }
+            let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
             a.on_packet(&pkt);
+            false
+        });
+        {
+            let mut slot = child_slot.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut c) = slot.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         }
-        false
-    });
-    let mut child_opt = child_slot.lock().ok().and_then(|mut g| g.take());
-    if let Some(c) = child_opt.as_mut() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    // Keep stdout alive until the stream loop finished.
-    let mut drain = [0u8; 64];
-    while stdout.read(&mut drain).map(|n| n > 0).unwrap_or(false) {}
-    if let Ok(mut a) = shared.lock() {
+        // Keep stdout alive until the stream loop finished, then drain and drop.
+        let mut drain = [0u8; 64];
+        while stdout.read(&mut drain).map(|n| n > 0).unwrap_or(false) {}
+        drop(stdout);
         if stop.load(Ordering::Relaxed) {
-            a.mark_capture_stopped();
-        } else if let Err(code) = result {
-            let base = ffi::capture_error_text(code);
-            a.set_capture_error(base);
-        } else {
-            a.set_capture_error("capture stream ended unexpectedly");
+            break;
         }
+        {
+            let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(code) = result {
+                let base = ffi::capture_error_text(code);
+                a.set_capture_error(&format!("{base} — reconnecting…"));
+            } else {
+                a.set_capture_error("capture stream ended — reconnecting…");
+            }
+        }
+        if sleep_with_stop(&stop, backoff) {
+            break;
+        }
+        backoff = next_backoff(backoff);
+    }
+    if stop.load(Ordering::Relaxed) {
+        let mut a = shared.lock().unwrap_or_else(|p| p.into_inner());
+        a.mark_capture_stopped();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_hint_formats_subnets() {
+        let subnets = vec![
+            (Ipv4Addr::new(192, 168, 1, 0), 24),
+            (Ipv4Addr::new(10, 0, 0, 0), 8),
+        ];
+        assert_eq!(scan_hint(&subnets, &["172.16.0.0/12".to_owned()]), "192.168.1.0/24, 10.0.0.0/8");
+    }
+
+    #[test]
+    fn scan_hint_falls_back_to_extra_cidrs() {
+        assert_eq!(scan_hint(&[], &["172.16.0.0/12".to_owned()]), "172.16.0.0/12");
+        assert_eq!(scan_hint(&[], &[]), "");
+    }
+
+    #[test]
+    fn backoff_doubles_capped_at_eight_seconds() {
+        let mut b = Duration::from_secs(1);
+        let mut seen = vec![b];
+        for _ in 0..4 {
+            b = next_backoff(b);
+            seen.push(b);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(8),
+                Duration::from_secs(8),
+            ]
+        );
     }
 }

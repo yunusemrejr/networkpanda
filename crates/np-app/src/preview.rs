@@ -663,6 +663,7 @@ impl Backend for PreviewBackend {
                 },
                 tcp_flags: if fd.scan { 0x02 } else if fd.proto == "TCP" { 0x18 } else { 0 },
                 scan_like: fd.scan,
+                own_scan: fd.scan && fd.dev == PC,
             });
 
             // device byte attribution

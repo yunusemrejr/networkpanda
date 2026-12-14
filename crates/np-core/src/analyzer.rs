@@ -297,6 +297,21 @@ impl FlowKey {
     }
 }
 
+const MAX_FLOWS: usize = 8000;
+const FLOW_PRUNE_TARGET: usize = 6000;
+const MAX_DEVICES: usize = 1024;
+const MAX_MAC_ENTRIES: usize = 2048;
+const MAX_STR_LEN: usize = 120;
+const OWN_SCAN_GRACE_SECS: f64 = 8.0;
+
+fn trim_str(s: &str) -> String {
+    if s.chars().count() <= MAX_STR_LEN {
+        s.to_owned()
+    } else {
+        s.chars().take(MAX_STR_LEN).collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct DevBucket {
     down: u64,
@@ -353,6 +368,7 @@ struct FlowState {
     last_class_packets: u64,
     last_class_sig: String,
     scan_like: bool,
+    own_scan: bool,
 }
 
 impl FlowState {
@@ -560,6 +576,17 @@ struct DeviceState {
     finding_ids: Vec<String>,
     top_finding: Option<String>,
     recommendation: Option<String>,
+    mac_conflict: Option<MacConflict>,
+    own_scan_flows: u64,
+    own_scan_last_ts: f64,
+}
+
+#[derive(Clone, Debug)]
+struct MacConflict {
+    old_mac: String,
+    new_mac: String,
+    ts: f64,
+    random: bool,
 }
 
 impl DeviceState {
@@ -600,6 +627,9 @@ impl DeviceState {
             finding_ids: Vec::new(),
             top_finding: None,
             recommendation: None,
+            mac_conflict: None,
+            own_scan_flows: 0,
+            own_scan_last_ts: 0.0,
         }
     }
 
@@ -650,6 +680,9 @@ pub struct Analyzer {
     last_finding_update: f64,
     last_prune: f64,
     capture_started_wall: f64,
+    own_scan_active: bool,
+    own_scan_started: f64,
+    own_scan_until: f64,
 }
 
 impl Analyzer {
@@ -689,6 +722,9 @@ impl Analyzer {
             last_finding_update: 0.0,
             last_prune: 0.0,
             capture_started_wall: now,
+            own_scan_active: false,
+            own_scan_started: 0.0,
+            own_scan_until: 0.0,
         };
         a.seed_initial_devices(now);
         a
@@ -815,6 +851,17 @@ impl Analyzer {
         if dev.mac.is_none() {
             dev.mac = Some(mac_str);
             dev.random_mac = randomized;
+        } else if dev.mac.as_deref() != Some(mac_str.as_str()) {
+            let old_mac = dev.mac.clone().unwrap_or_default();
+            let random = randomized || dev.random_mac;
+            dev.mac_conflict = Some(MacConflict {
+                old_mac,
+                new_mac: mac_str.clone(),
+                ts,
+                random,
+            });
+            dev.mac = Some(mac_str);
+            dev.random_mac = randomized;
         }
         if dev.vendor.is_none() {
             dev.vendor = vendor;
@@ -896,6 +943,25 @@ impl Analyzer {
             }
             _ => {}
         }
+    }
+
+    fn own_scan_window(&self, ts: f64) -> bool {
+        if ts < self.own_scan_started - 2.0 {
+            return false;
+        }
+        self.own_scan_active || (self.own_scan_until > 0.0 && ts <= self.own_scan_until)
+    }
+
+    fn is_own_scan_traffic(&self, src: Ipv4Addr, dst: Ipv4Addr, ts: f64) -> bool {
+        self.own_scan_window(ts)
+            && self.ctx.is_local_ip(src)
+            && self.ctx.is_lan_ip(dst)
+            && src != dst
+    }
+
+    fn finish_own_scan(&mut self, now: f64) {
+        self.own_scan_active = false;
+        self.own_scan_until = now + OWN_SCAN_GRACE_SECS;
     }
 
     fn select_device(
@@ -986,7 +1052,8 @@ impl Analyzer {
             let (device_ip, peer_ip, direction) = self.select_device(src, dst);
             let peer_port = if peer_ip == src { pkt.src_port } else { pkt.dst_port };
             let id = self.next_flow_id;
-            self.next_flow_id += 1;
+            self.next_flow_id = self.next_flow_id.saturating_add(1);
+            let own_scan = self.is_own_scan_traffic(src, dst, ts);
             let flow = FlowState {
                 id,
                 key,
@@ -1036,9 +1103,14 @@ impl Analyzer {
                 last_class_packets: 0,
                 last_class_sig: String::new(),
                 scan_like: false,
+                own_scan,
             };
             self.flows.insert(key, flow);
             let dev = self.ensure_device(device_ip, ts, "traffic");
+            if own_scan {
+                dev.own_scan_flows = dev.own_scan_flows.saturating_add(1);
+                dev.own_scan_last_ts = ts;
+            }
             dev.class_dirty = true;
         }
 
@@ -1116,7 +1188,7 @@ impl Analyzer {
             match pkt.app_kind {
                 ffi::NP_APP_TLS_SNI => {
                     if !pkt.app_data.is_empty() {
-                        flow.sni_host = Some(pkt.app_data.clone());
+                        flow.sni_host = Some(trim_str(&pkt.app_data));
                     }
                     if pkt.tls_version != 0 {
                         flow.tls_version = pkt.tls_version;
@@ -1124,13 +1196,13 @@ impl Analyzer {
                 }
                 ffi::NP_APP_HTTP_HOST => {
                     if !pkt.app_data.is_empty() {
-                        flow.http_host = Some(pkt.app_data.clone());
+                        flow.http_host = Some(trim_str(&pkt.app_data));
                     }
                 }
                 ffi::NP_APP_DNS_QUERY => {
                     if !pkt.app_data.is_empty() {
                         if flow.dns_name.is_none() {
-                            flow.dns_name = Some(pkt.app_data.clone());
+                            flow.dns_name = Some(trim_str(&pkt.app_data));
                             flow.dns_qtype = pkt.dns_qtype;
                         }
                         if !pkt.dns_is_response {
@@ -1155,7 +1227,7 @@ impl Analyzer {
                 }
                 ffi::NP_APP_SSH_BANNER => {
                     if !pkt.app_data.is_empty() && flow.ssh_banner.is_none() {
-                        flow.ssh_banner = Some(pkt.app_data.clone());
+                        flow.ssh_banner = Some(trim_str(&pkt.app_data));
                     }
                 }
                 _ => {}
@@ -1209,6 +1281,7 @@ impl Analyzer {
 
         // Per-device and global traffic accounting.
         let sec = ts.floor() as i64;
+        let flow_own_scan = self.flows.get(&key).map(|f| f.own_scan).unwrap_or(false);
         let dev = self.ensure_device(device_ip, ts, "traffic");
         if dev.ttl == 0 && pkt.ttl != 0 {
             dev.ttl = pkt.ttl;
@@ -1220,7 +1293,7 @@ impl Analyzer {
         } else {
             (false, false)
         };
-        if is_up_for_device || is_down_for_device {
+        if (is_up_for_device || is_down_for_device) && !flow_own_scan {
             let b = dev.buckets.entry(sec).or_default();
             if is_up_for_device {
                 dev.bytes_up = dev.bytes_up.saturating_add(wire);
@@ -1234,7 +1307,11 @@ impl Analyzer {
             dev.touch(ts);
         }
         // DNS stats for tunneling detection (queries only).
-        if pkt.app_kind == ffi::NP_APP_DNS_QUERY && !pkt.dns_is_response && !pkt.app_data.is_empty() {
+        if !flow_own_scan
+            && pkt.app_kind == ffi::NP_APP_DNS_QUERY
+            && !pkt.dns_is_response
+            && !pkt.app_data.is_empty()
+        {
             let dev = self.ensure_device(device_ip, ts, "traffic");
             dev.dns_queries = dev.dns_queries.saturating_add(1);
             dev.dns_times.push_back(ts);
@@ -1317,6 +1394,22 @@ impl Analyzer {
     fn prune(&mut self, now: f64) {
         let flow_cutoff = now - 300.0;
         self.flows.retain(|_, f| f.last_ts >= flow_cutoff);
+        if self.flows.len() > MAX_FLOWS {
+            let mut oldest: Vec<(f64, u64, FlowKey)> = self
+                .flows
+                .iter()
+                .map(|(k, f)| (f.last_ts, f.bytes, *k))
+                .collect();
+            oldest.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let remove = self.flows.len().saturating_sub(FLOW_PRUNE_TARGET);
+            for (_, _, key) in oldest.into_iter().take(remove) {
+                self.flows.remove(&key);
+            }
+        }
         let bucket_cutoff = now.floor() as i64 - 130;
         while let Some((&sec, _)) = self.global_buckets.iter().next() {
             if sec < bucket_cutoff {
@@ -1335,6 +1428,54 @@ impl Analyzer {
                 }
             }
         }
+        if self.devices.len() > MAX_DEVICES {
+            let target = MAX_DEVICES - MAX_DEVICES / 4;
+            let mut evictable: Vec<(f64, Ipv4Addr)> = self
+                .devices
+                .values()
+                .filter(|d| !d.is_local && !d.is_gateway && d.finding_ids.is_empty())
+                .map(|d| (d.last_seen, d.ip))
+                .collect();
+            evictable.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            for (_, ip) in evictable {
+                if self.devices.len() <= target {
+                    break;
+                }
+                self.devices.remove(&ip);
+                self.findings.retain(|_, f| f.device_ip != Some(ip));
+            }
+            if self.devices.len() > MAX_DEVICES {
+                let mut rest: Vec<(f64, Ipv4Addr)> = self
+                    .devices
+                    .values()
+                    .filter(|d| !d.is_local && !d.is_gateway)
+                    .map(|d| (d.last_seen, d.ip))
+                    .collect();
+                rest.sort_by(|a, b| {
+                    a.0.partial_cmp(&b.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.1.cmp(&b.1))
+                });
+                for (_, ip) in rest {
+                    if self.devices.len() <= target {
+                        break;
+                    }
+                    self.devices.remove(&ip);
+                    self.findings.retain(|_, f| f.device_ip != Some(ip));
+                }
+            }
+        }
+        self.mac_to_ip.retain(|_, ip| self.devices.contains_key(ip));
+        while self.mac_to_ip.len() > MAX_MAC_ENTRIES {
+            let Some(key) = self.mac_to_ip.keys().next().copied() else {
+                break;
+            };
+            self.mac_to_ip.remove(&key);
+        }
     }
 
     fn update_anomalies(&mut self, now: f64) {
@@ -1347,6 +1488,9 @@ impl Analyzer {
             let mut syn_only = 0u32;
             let mut flows_in_window = 0u32;
             for flow in self.flows.values() {
+                if flow.own_scan {
+                    continue;
+                }
                 if flow.device_ip == ip && flow.last_ts >= window_start {
                     flows_in_window += 1;
                     dst_ips.insert(flow.peer_ip);
@@ -1568,6 +1712,8 @@ impl Analyzer {
             dns_txt: u64,
             dns_long: u64,
             open_ports: Vec<u16>,
+            is_gateway: bool,
+            mac_conflict: Option<MacConflict>,
         }
         let mut dev_views: Vec<DevView> = Vec::new();
         for dev in self.devices.values() {
@@ -1590,6 +1736,8 @@ impl Analyzer {
                 dns_txt: dev.dns_txt_queries,
                 dns_long: dev.dns_long_queries,
                 open_ports: dev.open_ports.iter().copied().collect(),
+                is_gateway: dev.is_gateway,
+                mac_conflict: dev.mac_conflict.clone(),
             });
         }
 
@@ -1639,6 +1787,36 @@ impl Analyzer {
                         "SNMP can reveal device details and sometimes allows configuration changes.",
                         "Disable SNMP or set a strong community string.",
                     ),
+                    554 => (
+                        "RTSP",
+                        Severity::Medium,
+                        "An RTSP camera or stream server is reachable on the LAN with no transport encryption.",
+                        "Set a strong camera password, disable remote access, and put cameras on a guest VLAN.",
+                    ),
+                    1883 => (
+                        "MQTT",
+                        Severity::Low,
+                        "An MQTT broker is exposed on the LAN without an obvious access restriction.",
+                        "Require authentication on the broker and restrict it to trusted devices.",
+                    ),
+                    3306 => (
+                        "MySQL",
+                        Severity::Medium,
+                        "A database server is reachable from the LAN and may allow weak or default credentials.",
+                        "Bind the database to localhost or a private management network and require strong credentials.",
+                    ),
+                    5432 => (
+                        "PostgreSQL",
+                        Severity::Medium,
+                        "A database server is reachable from the LAN and may allow weak or default credentials.",
+                        "Restrict database access with firewall rules and strong authentication.",
+                    ),
+                    6379 => (
+                        "Redis",
+                        Severity::Medium,
+                        "Redis is reachable on the LAN and is often left without authentication.",
+                        "Enable Redis authentication and bind it to localhost or a trusted interface.",
+                    ),
                     _ => continue,
                 };
                 cand.push(Finding {
@@ -1657,14 +1835,111 @@ impl Analyzer {
                 });
             }
 
+            // MAC changes (ARP spoofing / gateway impersonation or replacement).
+            if let Some(c) = &dv.mac_conflict {
+                if now - c.ts <= 3600.0 {
+                    let gateway = dv.is_gateway;
+                    let severity = if gateway {
+                        Severity::High
+                    } else if c.random {
+                        Severity::Low
+                    } else {
+                        Severity::Medium
+                    };
+                    let title = if gateway {
+                        "Gateway MAC address changed".to_owned()
+                    } else {
+                        format!("MAC address changed for {}", dv.name)
+                    };
+                    cand.push(Finding {
+                        id: format!("arp:{}", dv.ip),
+                        severity,
+                        category: "arp".to_owned(),
+                        title,
+                        device_ip: Some(dv.ip),
+                        device_name: dv.name.clone(),
+                        detail: format!(
+                            "{} changed MAC address from {} to {}.",
+                            dv.name, c.old_mac, c.new_mac
+                        ),
+                        meaning: "A changed MAC can mean a new network card or MAC randomization, but a changed gateway MAC can be ARP spoofing or a replaced router.".to_owned(),
+                        advice: if gateway {
+                            "Confirm your router was not replaced — if it was not, treat this as possible ARP spoofing and reconnect to a trusted router.".to_owned()
+                        } else {
+                            "Verify the device is yours and expected this change; if not, block it and inspect it.".to_owned()
+                        },
+                        first_seen: now,
+                        last_seen: now,
+                        hits: 1,
+                    });
+                }
+            }
+
             // Scanning: count unanswered probes and scanning-class flows.
+            // Flows generated by networkpanda's own scan are excluded above.
             let mut probe_keys: HashSet<(Ipv4Addr, u16)> = HashSet::new();
             let mut probe_hosts: HashSet<Ipv4Addr> = HashSet::new();
             let mut scanning_class = 0u32;
             let mut top_upload_peer: Option<(u64, Ipv4Addr, Option<String>)> = None;
+            // (cv, ia_count, ia_mean, avg_bytes, peer_ip, host_label)
+            let mut strongest_beacon: Option<(f64, u32, f64, u64, Ipv4Addr, Option<String>)> = None;
+            let mut weak_tls: Option<(u16, Ipv4Addr, Option<String>)> = None;
             for flow in self.flows.values() {
-                if flow.device_ip != dv.ip || flow.last_ts < now - 180.0 {
+                if flow.own_scan || flow.device_ip != dv.ip || flow.last_ts < now - 180.0 {
                     continue;
+                }
+                if flow.tls_version != 0 && flow.tls_version < 0x0303 {
+                    let replace = weak_tls
+                        .as_ref()
+                        .map(|(v, _, _)| flow.tls_version < *v)
+                        .unwrap_or(true);
+                    if replace {
+                        weak_tls = Some((
+                            flow.tls_version,
+                            flow.peer_ip,
+                            flow.app_name().map(|s| s.to_owned()),
+                        ));
+                    }
+                }
+                if flow.direction == "outbound"
+                    && flow.packets >= 8
+                    && flow.packets <= 500
+                    && flow.ia_count >= 8
+                    && flow.ia_mean >= 1.5
+                    && flow.ia_mean <= 900.0
+                    && !matches!(flow.peer_port, 53 | 123 | 1900 | 5353)
+                    && !matches!(flow.class_label.as_str(), "dns" | "streaming")
+                {
+                    let duration = flow.last_ts - flow.first_ts;
+                    let avg_bytes = flow.bytes / flow.packets.max(1);
+                    if duration >= 20.0 && avg_bytes <= 650 {
+                        let var = flow.ia_m2 / flow.ia_count as f64;
+                        let cv = var.max(0.0).sqrt() / flow.ia_mean;
+                        if cv.is_finite() && cv <= 0.20 {
+                            let better = match &strongest_beacon {
+                                Some((bcv, bcount, mean, bavg, bpeer, _)) => {
+                                    cv < *bcv - 0.005
+                                        || ((cv - *bcv).abs() <= 0.005
+                                            && (flow.ia_count > *bcount
+                                                || (flow.ia_count == *bcount
+                                                    && flow.ia_mean < *mean
+                                                    && avg_bytes < *bavg)))
+                                            || (cv < *bcv && flow.peer_ip != *bpeer)
+                                }
+                                None => true,
+                            };
+                            if better {
+                                strongest_beacon = Some((
+                                    cv,
+                                    flow.ia_count,
+                                    flow.ia_mean,
+                                    avg_bytes,
+                                    flow.peer_ip,
+                                    flow.app_name().map(|s| s.to_owned()),
+                                ));
+                            }
+                        }
+                    }
                 }
                 if flow.is_syn_only() && flow.key.proto == 6 {
                     probe_keys.insert((flow.peer_ip, flow.peer_port));
@@ -1690,6 +1965,57 @@ impl Analyzer {
                     }
                 }
             }
+            if let Some((version, peer, host)) = &weak_tls {
+                let label = tls_version_label(*version).unwrap_or_else(|| "SSL".to_owned());
+                let target = host.as_deref().unwrap_or("an unnamed host");
+                cand.push(Finding {
+                    id: format!("tls:{}", dv.ip),
+                    severity: if *version == 0x0300 {
+                        Severity::Medium
+                    } else {
+                        Severity::Low
+                    },
+                    category: "tls".to_owned(),
+                    title: format!("Legacy TLS from {}", dv.name),
+                    device_ip: Some(dv.ip),
+                    device_name: dv.name.clone(),
+                    detail: format!("{} negotiated {} with {} ({}).", dv.name, label, target, peer),
+                    meaning: "TLS 1.0/1.1 and SSL 3.0 have known weaknesses and are no longer considered secure.".to_owned(),
+                    advice: format!("Update the software on {} or disable legacy TLS so it uses TLS 1.2 or newer.", dv.name),
+                    first_seen: now,
+                    last_seen: now,
+                    hits: 1,
+                });
+            }
+
+            if let Some((cv, count, mean, avg_bytes, peer, host)) = &strongest_beacon {
+                let periodic = *cv <= 0.12 && *count >= 12 && *avg_bytes <= 350;
+                let target = match host {
+                    Some(h) => format!("{h} ({peer})"),
+                    None => peer.to_string(),
+                };
+                cand.push(Finding {
+                    id: format!("beacon:{}", dv.ip),
+                    severity: if periodic { Severity::Medium } else { Severity::Low },
+                    category: "beacon".to_owned(),
+                    title: format!("Periodic connection from {}", dv.name),
+                    device_ip: Some(dv.ip),
+                    device_name: dv.name.clone(),
+                    detail: format!(
+                        "{} contacted {} {count} times, about every {:.1}s with {:.0}% jitter.",
+                        dv.name,
+                        target,
+                        *mean,
+                        *cv * 100.0
+                    ),
+                    meaning: "Small, regular outbound connections can be malware checking in with a command-and-control server, though some apps poll on a schedule.".to_owned(),
+                    advice: format!("Confirm {} is expected to poll that destination; if not, block it and inspect the device.", dv.name),
+                    first_seen: now,
+                    last_seen: now,
+                    hits: *count,
+                });
+            }
+
             let probes = probe_keys.len();
             if probes >= 6 || (scanning_class >= 2 && probes >= 2) {
                 let detail = format!(
@@ -1929,6 +2255,9 @@ impl Analyzer {
                 "dns" => ("secure", format!("Restrict DNS on {name}")),
                 "exposure" => ("secure", f.title.clone()),
                 "anomaly" => ("watch", format!("Watch {name}")),
+                "arp" => ("investigate", format!("Check MAC change on {name}")),
+                "beacon" => ("investigate", format!("Check periodic contact from {name}")),
+                "tls" => ("secure", f.title.clone()),
                 _ => ("watch", f.title.clone()),
             };
             recs.push(Recommendation {
@@ -1960,7 +2289,10 @@ impl Analyzer {
     // -----------------------------------------------------------------------
 
     pub fn set_scan_running(&mut self, subnet_hint: &str) {
-        let now = self.clock_now();
+        let now = self.clock_now().max(wall_unix());
+        self.own_scan_active = true;
+        self.own_scan_started = now;
+        self.own_scan_until = 0.0;
         self.scan.running = true;
         self.scan.state = "scanning".to_owned();
         self.scan.started_unix = now;
@@ -1977,6 +2309,7 @@ impl Analyzer {
         self.scan.state = "failed".to_owned();
         self.scan.finished_unix = Some(now);
         self.scan.last_error = Some(err.to_owned());
+        self.finish_own_scan(now);
         self.push_event(now, "scan", &format!("Network scan failed: {err}"), Severity::Low);
     }
 
@@ -2004,6 +2337,17 @@ impl Analyzer {
                     if dev.vendor.is_none() {
                         dev.vendor = mac_vendor;
                     }
+                } else if dev.mac.as_deref() != Some(mac.as_str()) {
+                    let old_mac = dev.mac.clone().unwrap_or_default();
+                    let random = mac_random || dev.random_mac;
+                    dev.mac_conflict = Some(MacConflict {
+                        old_mac,
+                        new_mac: mac.clone(),
+                        ts: now,
+                        random,
+                    });
+                    dev.mac = Some(mac.clone());
+                    dev.random_mac = mac_random;
                 }
             }
             if let Some(vendor) = &host.vendor {
@@ -2059,6 +2403,7 @@ impl Analyzer {
             state: "done".to_owned(),
         };
         let n = report.hosts.len();
+        self.finish_own_scan(now);
         self.push_event(
             now,
             "scan",
@@ -2156,7 +2501,8 @@ impl Analyzer {
                 dns_name: f.dns_name.clone(),
                 tls_version: tls_version_label(f.tls_version),
                 tcp_flags: f.tcp_flags_seen,
-                scan_like: f.scan_like || f.is_syn_only(),
+                scan_like: !f.own_scan && (f.scan_like || f.is_syn_only()),
+                own_scan: f.own_scan,
             };
             flow_rows.push(FlowRow {
                 view,
@@ -2251,7 +2597,13 @@ impl Analyzer {
                     fmt_bytes(dev.bytes_down)
                 ));
             }
-            evidence.truncate(9);
+            if dev.own_scan_flows > 0 {
+                evidence.push(format!(
+                    "networkpanda discovery traffic: {} probes (excluded from risk)",
+                    dev.own_scan_flows
+                ));
+            }
+            evidence.truncate(10);
             let online = dev.is_local || (now - dev.last_seen) < 180.0;
             let risk_level = RiskLevel::from_score(dev.risk);
             devices.push(Device {
@@ -2592,5 +2944,87 @@ impl Analyzer {
         self.update_anomalies(now);
         self.classify_devices(now);
         self.last_finding_update = now;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> NetworkContext {
+        NetworkContext {
+            interfaces: Vec::new(),
+            local_ips: vec![Ipv4Addr::new(192, 168, 1, 10)],
+            subnets: vec![(Ipv4Addr::new(192, 168, 1, 0), 24)],
+            gateway: Some(Ipv4Addr::new(192, 168, 1, 1)),
+            hostname: "panda-test".to_owned(),
+            local_mac: Some([0x02, 0x00, 0x00, 0x00, 0x00, 0x10]),
+        }
+    }
+
+    fn syn(ts: f64, src: Ipv4Addr, dst: Ipv4Addr, dport: u16) -> Packet {
+        let mut p = Packet {
+            ts_ns: (ts * 1e9) as u64,
+            caplen: 74,
+            wirelen: 74,
+            payload_len: 0,
+            src_port: 40000 + dport,
+            dst_port: dport,
+            eth_type: 0x0800,
+            ip_version: 4,
+            l4_proto: 6,
+            tcp_flags: ffi::TCP_SYN,
+            ttl: 64,
+            src_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x10],
+            dst_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x50],
+            ..Default::default()
+        };
+        p.src_ip[..4].copy_from_slice(&src.octets());
+        p.dst_ip[..4].copy_from_slice(&dst.octets());
+        p
+    }
+
+    #[test]
+    fn own_scan_flows_are_tagged_and_not_flagged_as_port_scan() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        a.set_scan_running("192.168.1.0/24");
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(192, 168, 1, 50);
+        for port in 1..=24 {
+            a.on_packet(&syn(now + port as f64 * 0.01, local, target, port));
+        }
+        let snap = a.snapshot();
+        let own: Vec<_> = snap.flows.iter().filter(|f| f.own_scan).collect();
+        assert_eq!(own.len(), 24, "all probe flows must be marked own_scan");
+        assert!(
+            !snap.findings.iter().any(|f| f.category == "scan"),
+            "own probes must not raise a port-scan finding"
+        );
+        let dev = snap
+            .devices
+            .iter()
+            .find(|d| d.ip == local)
+            .expect("local device exists");
+        assert_eq!(dev.bytes_up, 0, "own scan traffic is excluded from device totals");
+    }
+
+    #[test]
+    fn non_own_scan_syn_sweep_still_flags_port_scan() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(192, 168, 1, 50);
+        for port in 1..=40 {
+            a.on_packet(&syn(now + port as f64 * 0.01, local, target, port));
+        }
+        // Advance past the finding-refresh interval so the sweep is re-scored.
+        a.on_packet(&syn(now + 1.0, local, target, 41));
+        let snap = a.snapshot();
+        assert!(snap.flows.iter().all(|f| !f.own_scan));
+        assert!(
+            snap.findings.iter().any(|f| f.category == "scan"),
+            "unexplained SYN sweep must still be detected"
+        );
     }
 }

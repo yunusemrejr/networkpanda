@@ -206,6 +206,7 @@ impl Default for FlowView {
             tls_version: None,
             tcp_flags: 0,
             scan_like: false,
+            own_scan: false,
         }
     }
 }
@@ -246,6 +247,10 @@ pub struct FlowView {
     pub tcp_flags: u8,
     /// True when the flow looks like an unanswered probe (SYN-only, tiny).
     pub scan_like: bool,
+    /// True when this flow is networkpanda's own discovery activity (local host -> LAN)
+    /// so it is never counted as a threat against the machine running the scan.
+    #[serde(default)]
+    pub own_scan: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

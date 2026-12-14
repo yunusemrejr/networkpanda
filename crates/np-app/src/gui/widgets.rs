@@ -183,157 +183,59 @@ pub fn fit_text(painter: &Painter, text: &str, font: &FontId, max_width: f32) ->
 // Basic painting primitives
 // ---------------------------------------------------------------------------
 
-/// Tracked uppercase caption. Returns the painted width.
-pub fn tracked_text(
-    painter: &Painter,
-    pos: Pos2,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    tracking: f32,
-) -> f32 {
-    let mut x = pos.x;
-    for ch in text.chars() {
-        if ch == ' ' {
-            x += font.size * 0.46 + tracking;
-            continue;
-        }
-        let g = painter.layout_no_wrap(ch.to_string(), font.clone(), color);
-        let w = g.size().x;
-        painter.galley(Pos2::new(x, pos.y), g, color);
-        x += w + tracking;
-    }
-    x - pos.x
-}
-
-/// Tracked text aligned right at `right_x`; returns width.
-pub fn tracked_text_right(
-    painter: &Painter,
-    right_x: f32,
-    y: f32,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    tracking: f32,
-) -> f32 {
-    let w = tracked_width(painter, text, &font, tracking);
-    tracked_text(painter, Pos2::new(right_x - w, y), text, font, color, tracking);
-    w
-}
-
-pub fn tracked_width(painter: &Painter, text: &str, font: &FontId, tracking: f32) -> f32 {
-    let mut total = 0.0;
-    let mut n = 0usize;
-    for ch in text.chars() {
-        if ch == ' ' {
-            total += font.size * 0.46;
-        } else {
-            let g = painter.layout_no_wrap(ch.to_string(), font.clone(), Color32::WHITE);
-            total += g.size().x;
-        }
-        n += 1;
-    }
-    if n > 1 {
-        total += tracking * (n - 1) as f32;
-    }
-    total
-}
-
-/// Small uppercase tracked label (section captions).
+/// Small sentence-case label above a value.
 pub fn caption(painter: &Painter, pos: Pos2, text: &str, color: Color32) {
-    tracked_text(
-        painter,
-        pos,
-        &text.to_ascii_uppercase(),
-        theme::mono_md(9.5),
-        color,
-        1.25,
-    );
+    painter.text(pos, Align2::LEFT_TOP, text, theme::sans_md(11.0), color);
 }
 
-/// Slim uppercase label with a letter-spacing feel, for table headers.
+/// Column label for tables.
 pub fn table_header(painter: &Painter, pos: Pos2, text: &str, color: Color32) {
-    tracked_text(
-        painter,
-        pos,
-        &text.to_ascii_uppercase(),
-        theme::mono_md(9.0),
-        color,
-        0.9,
-    );
+    painter.text(pos, Align2::LEFT_TOP, text, theme::sans_md(10.5), color);
 }
 
-/// Fill + hairline border for a panel.
+/// Flat sheet with an even hairline frame.
 pub fn panel_bg(painter: &Painter, rect: Rect, fill: Color32, border: Color32) {
     if rect.width() <= 1.0 || rect.height() <= 1.0 {
         return;
     }
-    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::ZERO,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
 }
 
-/// Painted HUD corner brackets on a panel rectangle.
-pub fn corner_brackets(painter: &Painter, rect: Rect, accent: Color32) {
-    let r = rect.shrink(0.5);
-    if r.width() < 24.0 || r.height() < 24.0 {
-        return;
-    }
-    let l = 9.0;
-    let s = Stroke::new(1.5, alpha(accent, 170));
-    let corners = [
-        (r.left_top(), Vec2::new(l, 0.0), Vec2::new(0.0, l)),
-        (r.right_top(), Vec2::new(-l, 0.0), Vec2::new(0.0, l)),
-        (r.left_bottom(), Vec2::new(l, 0.0), Vec2::new(0.0, -l)),
-        (r.right_bottom(), Vec2::new(-l, 0.0), Vec2::new(0.0, -l)),
-    ];
-    for (p, h, v) in corners {
-        painter.line_segment([p, p + h], s);
-        painter.line_segment([p, p + v], s);
-    }
-}
-
-/// Draw a flat panel with corner brackets and a header. Returns the content rect below the header.
+/// Draw a flat pane with a ruled header. Returns the content rect below the header.
 pub fn panel_with_header(
     painter: &Painter,
     rect: Rect,
     title: &str,
     right_label: Option<&str>,
-    accent: Color32,
+    _accent: Color32,
 ) -> Rect {
     panel_bg(painter, rect, theme::PANEL, theme::BORDER);
-    corner_brackets(painter, rect, accent);
     if rect.width() < 80.0 || rect.height() < 30.0 {
         return rect.shrink(4.0);
     }
-    let x = rect.left() + 12.0;
-    let y = rect.top() + 10.0;
-    // Accent tick
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(x, y - 1.0), Vec2::new(2.0, 12.0)),
-        CornerRadius::ZERO,
-        accent,
-    );
-    tracked_text(
-        painter,
-        Pos2::new(x + 8.0, y),
-        &title.to_ascii_uppercase(),
-        theme::mono_bd(10.5),
+    let x = rect.left() + 14.0;
+    let y = rect.top() + 11.0;
+    painter.text(
+        Pos2::new(x, y),
+        Align2::LEFT_TOP,
+        title,
+        theme::sans_sb(13.0),
         theme::TEXT,
-        1.35,
     );
     if let Some(right) = right_label {
-        let f = theme::mono(9.0);
-        let max_w = rect.width() - 190.0;
+        let f = theme::sans(11.0);
+        let max_w = rect.width() - 200.0;
         if max_w > 20.0 {
             let fitted = fit_text(painter, right, &f, max_w);
             let w = text_width(painter, &fitted, &f);
             painter.text(
-                Pos2::new(rect.right() - 12.0 - w, y + 1.0),
+                Pos2::new(rect.right() - 14.0 - w, y + 2.0),
                 Align2::LEFT_TOP,
                 fitted,
                 f,
@@ -341,108 +243,48 @@ pub fn panel_with_header(
             );
         }
     }
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + 12.0, rect.top() + 29.0),
-            Pos2::new(rect.right() - 12.0, rect.top() + 29.0),
-        ],
-        Stroke::new(1.0, alpha(theme::BORDER, 150)),
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 39.0),
+            Pos2::new(rect.right(), rect.top() + 40.0),
+        ),
+        CornerRadius::ZERO,
+        theme::alpha(theme::BORDER, 200),
     );
     Rect::from_min_max(
-        Pos2::new(rect.left() + 12.0, rect.top() + 37.0),
-        Pos2::new(rect.right() - 12.0, rect.bottom() - 10.0),
+        Pos2::new(rect.left() + 14.0, rect.top() + 50.0),
+        Pos2::new(rect.right() - 14.0, rect.bottom() - 12.0),
     )
 }
 
-/// Simple clickable text button. Returns the response.
-pub fn text_button(
-    ui: &mut Ui,
-    rect: Rect,
-    label: &str,
-    fill: Color32,
-    text_color: Color32,
-    enabled: bool,
-) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(("btn", label, rect.min.x as i32)), Sense::click());
-    let hovered = enabled && resp.hovered();
-    let painter = ui.painter();
-    let bg = if !enabled {
-        theme::RAISED
-    } else if hovered {
-        theme::alpha(fill, 255).gamma_multiply(1.0)
-    } else {
-        fill
-    };
-    if hovered {
-        let glow = rect.expand(3.0);
-        painter.rect_stroke(
-            glow,
-            CornerRadius::same(4),
-            Stroke::new(4.0, alpha(fill, 34)),
-            StrokeKind::Outside,
-        );
-    }
-    painter.rect_filled(rect, CornerRadius::same(2), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0, alpha(if enabled { text_color } else { theme::BORDER }, 110)),
-        StrokeKind::Inside,
-    );
-    let font = theme::mono_bd(11.0);
-    let g = painter.layout_no_wrap(label.to_owned(), font, text_color);
-    let pos = rect.center() - g.size() * 0.5;
-    painter.galley(pos, g, text_color);
-    if enabled && hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
-/// Paint a chip. Returns its width. Uses `max_width` to truncate text.
+/// Colored inline label. No pill container; returns its painted width.
 pub fn paint_chip(
     painter: &Painter,
     pos: Pos2,
     text: &str,
     color: Color32,
-    filled: bool,
+    _strong: bool,
     max_width: Option<f32>,
 ) -> f32 {
-    let font = theme::mono_md(9.5);
+    let font = theme::sans_md(10.5);
     let label = match max_width {
-        Some(w) => fit_text(painter, text, &font, (w - 12.0).max(4.0)),
+        Some(w) => fit_text(painter, text, &font, (w - 2.0).max(4.0)),
         None => text.to_owned(),
     };
-    let w = text_width(painter, &label, &font) + 12.0;
-    let rect = Rect::from_min_size(pos, Vec2::new(w, 17.0));
-    if filled {
-        painter.rect_filled(rect, CornerRadius::same(2), alpha(color, 34));
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, alpha(color, 130)),
-            StrokeKind::Inside,
-        );
-    } else {
-        painter.rect_filled(rect, CornerRadius::same(2), alpha(color, 18));
+    let w = text_width(painter, &label, &font) + 2.0;
+    if !label.is_empty() {
+        painter.text(pos, Align2::LEFT_TOP, label, font, color);
     }
-    painter.text(
-        Pos2::new(pos.x + 6.0, pos.y + 3.0),
-        Align2::LEFT_TOP,
-        label,
-        font,
-        color,
-    );
     w
 }
 
-/// Chip width (for layout calculations).
-pub fn chip_width(painter: &Painter, text: &str, dot: bool) -> f32 {
-    let font = theme::mono_md(9.5);
-    text_width(painter, text, &font) + 12.0 + if dot { 8.0 } else { 0.0 }
+/// Width for a chip label.
+pub fn chip_width(painter: &Painter, text: &str, _dot: bool) -> f32 {
+    let font = theme::sans_md(10.5);
+    text_width(painter, text, &font) + 2.0
 }
 
-/// Filter chip as an egui widget. Returns click response.
+/// Underlined filter tab. Returns click response.
 pub fn chip_widget(
     ui: &mut Ui,
     label: &str,
@@ -451,45 +293,41 @@ pub fn chip_widget(
     dot: bool,
     tooltip: Option<&str>,
 ) -> Response {
-    let font = theme::mono_md(9.5);
-    let w = ui
+    let font = theme::sans_md(11.0);
+    let text_w = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), color)
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
         .size()
-        .x
-        + 14.0
-        + if dot { 9.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 21.0), Sense::click());
+        .x;
+    let w = text_w + 18.0 + if dot { 11.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter();
-    let bg = if selected {
-        alpha(color, 38)
-    } else if hovered {
-        alpha(theme::RAISED, 255)
-    } else {
-        alpha(theme::PANEL2, 255)
-    };
-    painter.rect_filled(rect, CornerRadius::same(2), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(
-            1.0,
-            if selected {
-                alpha(color, 200)
-            } else {
-                theme::BORDER
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    let mut x = rect.left() + 7.0;
-    if dot {
-        painter.circle_filled(Pos2::new(x + 2.5, rect.center().y), 2.5, color);
-        x += 9.0;
+    if hovered && !selected {
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::alpha(theme::RAISED, 150));
     }
-    let g = painter.layout_no_wrap(label.to_owned(), font, if selected { color } else { theme::DIM });
-    painter.galley(Pos2::new(x, rect.center().y - g.size().y * 0.5), g, color);
+    let mut x = rect.left() + 8.0;
+    if dot {
+        painter.circle_filled(Pos2::new(x + 2.5, rect.center().y - 1.0), 2.5, color);
+        x += 11.0;
+    }
+    let txt_color = if selected {
+        if dot { theme::TEXT } else { theme::CYAN }
+    } else {
+        theme::DIM
+    };
+    let g = painter.layout_no_wrap(label.to_owned(), font, txt_color);
+    painter.galley(Pos2::new(x, rect.center().y - 1.0 - g.size().y * 0.5), g, txt_color);
+    if selected {
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 2.0),
+                Vec2::new(rect.width() - 8.0, 2.0),
+            ),
+            CornerRadius::ZERO,
+            color,
+        );
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -577,7 +415,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     }
 
     // Backplate
-    painter.rect_filled(plot, CornerRadius::ZERO, alpha(theme::DEEP, 200));
+    painter.rect_filled(plot, CornerRadius::ZERO, alpha(theme::PANEL2, 255));
 
     let raw_max = down
         .iter()
@@ -593,9 +431,9 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         let frac = i as f32 / 4.0;
         let y = plot.bottom() - frac * plot.height();
         let grid_color = if i == 0 {
-            alpha(theme::FAINT, 110)
+            alpha(theme::FAINT, 130)
         } else {
-            alpha(theme::GRID, 220)
+            alpha(theme::GRID, 255)
         };
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
@@ -613,7 +451,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
             Pos2::new(plot.left() - 6.0, y),
             Align2::RIGHT_CENTER,
             label,
-            theme::mono(8.5),
+            theme::data(9.5),
             theme::FAINT,
         );
     }
@@ -622,7 +460,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         Pos2::new(rect.left(), plot.top() - 1.0),
         Align2::LEFT_TOP,
         "Mbps",
-        theme::mono(8.0),
+        theme::sans(9.5),
         theme::FAINT,
     );
     // X axis labels
@@ -636,7 +474,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         } else {
             format!("-{:.0}s", secs * (1.0 - frac))
         };
-        let galley = painter.layout_no_wrap(label, theme::mono(8.5), theme::FAINT);
+        let galley = painter.layout_no_wrap(label, theme::data(9.5), theme::FAINT);
         let w = galley.size().x;
         let tx = (x - w * if i == 0 {
             0.0
@@ -667,7 +505,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     if empty {
         let g = painter.layout_no_wrap(
             data.empty_msg.to_owned(),
-            theme::mono(11.0),
+            theme::sans(11.0),
             theme::FAINT,
         );
         painter.galley(
@@ -700,8 +538,8 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         if fill && points.len() >= 2 {
             let mut mesh = Mesh::default();
             for p in &points {
-                mesh.colored_vertex(*p, alpha(color, 40));
-                mesh.colored_vertex(Pos2::new(p.x, plot.bottom()), alpha(color, 8));
+                mesh.colored_vertex(*p, alpha(color, 24));
+                mesh.colored_vertex(Pos2::new(p.x, plot.bottom()), alpha(color, 4));
             }
             for i in 0..(points.len() - 1) {
                 let a = (i * 2) as u32;
@@ -714,10 +552,6 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
             painter.add(Shape::mesh(mesh));
         }
         if points.len() >= 2 {
-            painter.add(Shape::line(
-                points.clone(),
-                Stroke::new(width + 2.4, alpha(color, 24)),
-            ));
             painter.add(Shape::line(points.clone(), Stroke::new(width, color)));
         } else {
             let p = points[0];
@@ -737,8 +571,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         if last.is_finite() {
             let y = plot.bottom() - (*last / top_value).clamp(0.0, 1.0) * plot.height();
             let p = Pos2::new(plot.right(), y);
-            painter.circle_filled(p, 4.0, alpha(theme::CYAN, 60));
-            painter.circle_filled(p, 2.0, theme::CYAN);
+            painter.circle_filled(p, 3.0, theme::CYAN);
         }
     }
 }
