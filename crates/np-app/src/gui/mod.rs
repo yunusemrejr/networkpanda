@@ -679,6 +679,60 @@ fn draw_sidebar(
         y += row_h + 4.0;
     }
 
+    // ---- Shortcut hints ----
+    let hints = [
+        ("/", "Search devices"),
+        ("1–5", "Switch view"),
+        ("S", "Scan network"),
+        ("Esc", "Clear selection"),
+    ];
+    let mut hy = y + 26.0;
+    if hy + 110.0 < rect.bottom() - 190.0 {
+        painter.text(
+            Pos2::new(left + 14.0, hy),
+            Align2::LEFT_CENTER,
+            "SHORTCUTS",
+            theme::sans_md(9.5),
+            theme::FAINT,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(left + 14.0, hy + 13.0),
+                Pos2::new(right - 14.0, hy + 13.0),
+            ],
+            Stroke::new(1.0, theme::BORDER),
+        );
+        hy += 30.0;
+        for (key, label) in hints {
+            let chip = Rect::from_min_size(
+                Pos2::new(left + 14.0, hy - 9.0),
+                Vec2::new(34.0, 18.0),
+            );
+            painter.rect_filled(chip, CornerRadius::same(2), theme::PANEL2);
+            painter.rect_stroke(
+                chip,
+                CornerRadius::same(2),
+                Stroke::new(1.0, theme::BORDER),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                chip.center(),
+                Align2::CENTER_CENTER,
+                key,
+                theme::sans_md(9.5),
+                theme::DIM,
+            );
+            painter.text(
+                Pos2::new(left + 58.0, hy),
+                Align2::LEFT_CENTER,
+                label,
+                theme::sans(11.0),
+                theme::FAINT,
+            );
+            hy += 26.0;
+        }
+    }
+
     // ---- Scan action pinned to the bottom ----
     let btn_h = 36.0;
     let btn = Rect::from_min_size(

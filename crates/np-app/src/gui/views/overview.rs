@@ -368,9 +368,9 @@ fn draw_devices_section(
         );
         return;
     }
-    let max_rows = ((content.height() / 40.0).floor() as usize).clamp(1, 6);
+    let max_rows = ((content.height() / 30.0).floor() as usize).clamp(1, 12);
     let n = devices.len().min(max_rows);
-    let row_h = (content.height() / n as f32).clamp(30.0, 48.0);
+    let row_h = (content.height() / n as f32).clamp(28.0, 44.0);
     for (idx, d) in devices.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
@@ -390,7 +390,7 @@ fn draw_devices_section(
         let cy = row.center().y;
         let rcol = theme::risk_color(d.risk_level);
         status_dot(painter, Pos2::new(row.left() + 4.0, cy), rcol, false);
-        let risk_w = 62.0;
+        let risk_w = 78.0;
         let up_w = 62.0;
         let down_w = 58.0;
         let spark_w = if row.width() > 560.0 { 76.0 } else { 0.0 };
@@ -530,7 +530,7 @@ fn draw_findings_section(
         );
         return;
     }
-    let row_h = 60.0_f32.min((content.height() / findings.len().min(5) as f32).max(46.0));
+    let row_h = 72.0_f32.min((content.height() / findings.len().min(5) as f32).max(56.0));
     let n = ((content.height() / row_h).floor() as usize)
         .clamp(1, 5)
         .min(findings.len());
@@ -585,13 +585,16 @@ fn draw_findings_section(
         } else {
             format!("{} · {}", f.device_name, f.detail)
         };
-        painter.text(
-            Pos2::new(row.left() + 2.0, row.top() + 36.0),
-            Align2::LEFT_CENTER,
-            w::fit_text(painter, &detail, &theme::sans(11.0), row.width() - 8.0),
-            theme::sans(11.0),
-            theme::DIM,
-        );
+        let lines = w::wrap_two_lines(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
+        for (li, line) in lines.iter().enumerate() {
+            painter.text(
+                Pos2::new(row.left() + 2.0, row.top() + 35.0 + li as f32 * 15.0),
+                Align2::LEFT_CENTER,
+                line,
+                theme::sans(11.0),
+                theme::DIM,
+            );
+        }
         if idx + 1 < n {
             painter.line_segment(
                 [
@@ -644,7 +647,7 @@ fn draw_actions_section(
         return;
     }
     let n = snap.recommendations.len().min(4);
-    let row_h = (content.height() / n as f32).clamp(32.0, 52.0);
+    let row_h = (content.height() / n as f32).clamp(32.0, 62.0);
     for (idx, rec) in snap.recommendations.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
@@ -683,13 +686,17 @@ fn draw_actions_section(
             theme::TEXT,
         );
         if row_h >= 42.0 {
-            painter.text(
-                Pos2::new(row.left() + 2.0, row.top() + 31.0),
-                Align2::LEFT_CENTER,
-                w::fit_text(painter, &rec.body, &theme::sans(11.0), row.width() - 8.0),
-                theme::sans(11.0),
-                theme::DIM,
-            );
+            let lines = w::wrap_two_lines(painter, &rec.body, &theme::sans(11.0), row.width() - 8.0);
+            let max_lines = if row_h >= 56.0 { 2 } else { 1 };
+            for (li, line) in lines.iter().take(max_lines).enumerate() {
+                painter.text(
+                    Pos2::new(row.left() + 2.0, row.top() + 31.0 + li as f32 * 15.0),
+                    Align2::LEFT_CENTER,
+                    line,
+                    theme::sans(11.0),
+                    theme::DIM,
+                );
+            }
         }
         if idx + 1 < n {
             painter.line_segment(

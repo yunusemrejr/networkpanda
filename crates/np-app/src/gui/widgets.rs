@@ -645,6 +645,39 @@ pub fn measure(painter: &Painter, text: &str, font: &FontId) -> f32 {
     text_width(painter, text, font)
 }
 
+/// Wrap text into at most two lines, ellipsizing the second when it overflows.
+pub fn wrap_two_lines(painter: &Painter, text: &str, font: &FontId, max_width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    if max_width <= 2.0 || text.is_empty() {
+        return lines;
+    }
+    if text_width(painter, text, font) <= max_width {
+        return vec![text.to_owned()];
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut first = String::new();
+    let mut idx = 0usize;
+    while idx < words.len() {
+        let trial = if first.is_empty() {
+            words[idx].to_owned()
+        } else {
+            format!("{first} {}", words[idx])
+        };
+        if text_width(painter, &trial, font) > max_width && !first.is_empty() {
+            break;
+        }
+        first = trial;
+        idx += 1;
+    }
+    if idx >= words.len() {
+        return vec![first];
+    }
+    let rest = words[idx..].join(" ");
+    lines.push(first);
+    lines.push(fit_text(painter, &rest, font, max_width));
+    lines
+}
+
 /// Draw text clipped to `rect` via the painter's clip rect, with caller-provided layout.
 pub fn clipped_text(
     painter: &Painter,
