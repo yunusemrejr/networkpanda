@@ -411,8 +411,8 @@ fn draw_scan(
     }
 
     // Status line next to the button.
-    let sx = btn.right() + 12.0;
-    let max_w = (content.right() - sx).max(40.0);
+    let sx = (btn.right() + 12.0).min(content.right() - 20.0);
+    let max_w = (content.right() - sx).max(0.0);
     let (status, scol) = if running {
         (
             "Mapping subnets, ports and services…".to_owned(),

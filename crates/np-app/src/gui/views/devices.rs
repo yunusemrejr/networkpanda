@@ -533,8 +533,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
 
     // Active finding strip (if any)
     let mut y = top + 116.0;
-    let has_finding = d.risk_level != RiskLevel::Ok
-        && d.top_finding
+    let has_finding = !d.finding_ids.is_empty()
+        || d.top_finding
             .as_deref()
             .map(|s| !s.is_empty())
             .unwrap_or(false);
@@ -543,7 +543,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         let sev_finding = snap
             .findings
             .iter()
-            .filter(|f| f.device_ip == Some(d.ip))
+            .filter(|f| {
+                if d.finding_ids.is_empty() {
+                    f.device_ip == Some(d.ip)
+                } else {
+                    d.finding_ids.contains(&f.id)
+                }
+            })
             .max_by_key(|f| f.severity.rank());
         let sev_col = sev_finding
             .map(|f| theme::severity_color(f.severity))
@@ -712,10 +718,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 let peer = if !f.peer_label.is_empty() {
                     format!("{} · {}", f.peer_label, f.peer_ip)
                 } else {
-                    format!(
-                        "{}:{} {} {}:{}",
-                        f.peer_ip, f.peer_port, f.proto, f.src_port, f.dst_port
-                    )
+                    format!("{}:{} · {}", f.peer_ip, f.peer_port, f.proto)
                 };
                 let peer_max = (row.width() - class_col_w - bytes_col_w - 30.0).max(40.0);
                 painter.text(

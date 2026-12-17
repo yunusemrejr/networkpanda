@@ -11,11 +11,20 @@ use np_core::model::{Device, EventItem, Finding, Snapshot};
 
 fn event_key(ev: &EventItem) -> String {
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}|{}",
+        ev.t.to_bits(),
         ev.kind,
         ev.finding_id.as_deref().unwrap_or(""),
+        ev.device_ip.map(|ip| ip.to_string()).unwrap_or_default(),
         ev.text
     )
+}
+
+fn latest_scan_event(snap: &Snapshot) -> Option<&EventItem> {
+    snap.events
+        .iter()
+        .rev()
+        .find(|ev| ev.kind == "scan" && ev.finding_id.is_none())
 }
 
 fn is_threat_event(ev: &EventItem) -> bool {
@@ -38,11 +47,13 @@ fn matches_lens(ev: &EventItem, lens: TimelineLens) -> bool {
 }
 
 fn event_color(ev: &EventItem) -> Color32 {
+    if ev.kind == "resolved" {
+        return theme::LIME;
+    }
     if ev.finding_id.is_some() {
         return theme::severity_color(ev.severity);
     }
     match ev.kind.as_str() {
-        "resolved" => theme::LIME,
         "scan" => theme::SKY,
         "device" => theme::BLUE,
         "streaming" => theme::MAGENTA,
@@ -389,11 +400,15 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     None => "Cleared".to_owned(),
                                 }
                             } else if ev.kind == "scan" && ev.finding_id.is_none() {
-                                format!(
-                                    "{} hosts · {} subnets",
-                                    snap.scan.hosts_found,
-                                    snap.scan.subnets.len()
-                                )
+                                if latest_scan_event(snap).map(event_key) == Some(key.clone()) {
+                                    format!(
+                                        "{} hosts · {} subnets",
+                                        snap.scan.hosts_found,
+                                        snap.scan.subnets.len()
+                                    )
+                                } else {
+                                    "Earlier scan".to_owned()
+                                }
                             } else {
                                 device_label(dev, ev)
                             };
@@ -721,38 +736,54 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             }
         }
     } else if ev.kind == "scan" {
-        let hosts = snap.scan.hosts_found;
-        let dur = snap.scan.duration_ms as f64 / 1000.0;
-        let subnets = snap.scan.subnets.join(", ");
-        let stats = format!(
-            "{hosts} hosts answered across {dur:.1}s on {}.",
-            if subnets.is_empty() {
-                "local subnets".to_owned()
-            } else {
-                subnets
-            }
-        );
-        y += draw_wrapped(
-            &painter,
-            Pos2::new(left, y),
-            &stats,
-            theme::sans(12.0),
-            theme::TEXT,
-            width,
-        ) + 14.0;
-        for note in snap.scan.notes.iter().take(4) {
-            if y + 20.0 > text_bottom {
-                break;
-            }
-            status_dot(&painter, Pos2::new(left + 4.0, y + 6.5), theme::SKY, false);
-            painter.text(
-                Pos2::new(left + 16.0, y),
-                Align2::LEFT_TOP,
-                w::fit_text(&painter, note, &theme::sans(11.5), width - 16.0),
-                theme::sans(11.5),
-                theme::DIM,
+        let is_latest = latest_scan_event(snap).map(event_key) == Some(key.clone());
+        if is_latest {
+            let hosts = snap.scan.hosts_found;
+            let dur = snap.scan.duration_ms as f64 / 1000.0;
+            let subnets = snap.scan.subnets.join(", ");
+            let stats = format!(
+                "{hosts} hosts answered across {dur:.1}s on {}.",
+                if subnets.is_empty() {
+                    "local subnets".to_owned()
+                } else {
+                    subnets
+                }
             );
-            y += 22.0;
+            y += draw_wrapped(
+                &painter,
+                Pos2::new(left, y),
+                &stats,
+                theme::sans(12.0),
+                theme::TEXT,
+                width,
+            ) + 14.0;
+            for note in snap.scan.notes.iter().take(4) {
+                if y + 20.0 > text_bottom {
+                    break;
+                }
+                status_dot(&painter, Pos2::new(left + 4.0, y + 6.5), theme::SKY, false);
+                painter.text(
+                    Pos2::new(left + 16.0, y),
+                    Align2::LEFT_TOP,
+                    w::fit_text(&painter, note, &theme::sans(11.5), width - 16.0),
+                    theme::sans(11.5),
+                    theme::DIM,
+                );
+                y += 22.0;
+            }
+        } else {
+            let text = format!(
+                "{} — this is an earlier scan; the Network view shows the most recent results.",
+                ev.text
+            );
+            draw_wrapped(
+                &painter,
+                Pos2::new(left, y),
+                &text,
+                theme::sans(12.0),
+                theme::DIM,
+                width,
+            );
         }
     } else if let Some(d) = linked_device {
         let summary = if d.is_gateway {

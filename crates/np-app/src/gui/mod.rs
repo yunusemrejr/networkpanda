@@ -404,16 +404,13 @@ impl eframe::App for App {
             let infers = snap.ml.flow_infers;
             let now = Instant::now();
             let dt = now.duration_since(self.last_ml_time).as_secs_f32();
-            if dt > 0.2 && self.last_ml_infers > 0 && infers >= self.last_ml_infers {
-                let delta = (infers - self.last_ml_infers) as f32 / dt;
-                self.ml_rate = if self.ml_rate <= 0.0 {
-                    delta
-                } else {
-                    self.ml_rate * 0.7 + delta * 0.3
-                };
+            if dt >= 0.25 {
+                if let Some(rate) = next_ml_rate(self.ml_rate, dt, self.last_ml_infers, infers) {
+                    self.ml_rate = rate;
+                }
+                self.last_ml_infers = infers;
+                self.last_ml_time = now;
             }
-            self.last_ml_infers = infers;
-            self.last_ml_time = now;
             self.snap = snap;
             self.last_fetch = now;
         }
@@ -437,6 +434,25 @@ impl eframe::App for App {
             1.0,
         ]
     }
+}
+
+fn next_ml_rate(current: f32, dt: f32, prev_infers: u64, infers: u64) -> Option<f32> {
+    if dt < 0.2 {
+        return None;
+    }
+    if prev_infers == 0 || infers < prev_infers {
+        return if prev_infers > 0 && infers < prev_infers {
+            Some(0.0)
+        } else {
+            None
+        };
+    }
+    let delta = (infers - prev_infers) as f32 / dt;
+    Some(if current <= 0.0 {
+        delta
+    } else {
+        current * 0.7 + delta * 0.3
+    })
 }
 
 fn draw_view(
@@ -1175,5 +1191,21 @@ fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
     let _ = resp.on_hover_text("Dismiss");
     if clicked {
         state.error_dismissed = true;
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::next_ml_rate;
+
+    #[test]
+    fn ml_rate_samples_window_and_decays() {
+        assert_eq!(next_ml_rate(0.0, 0.1, 100, 200), None);
+        assert_eq!(next_ml_rate(0.0, 0.5, 0, 100), None);
+        let r = next_ml_rate(0.0, 0.5, 100, 200).expect("rate");
+        assert!((r - 200.0).abs() < 0.01);
+        let r2 = next_ml_rate(r, 0.5, 200, 200).expect("rate");
+        assert!(r2 < r);
+        assert_eq!(next_ml_rate(r2, 0.5, 300, 100), Some(0.0));
     }
 }

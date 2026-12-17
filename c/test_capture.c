@@ -1890,6 +1890,27 @@ static void test_pcap_errors(void)
         CHECK(r == NP_ERR_LINKTYPE && child_ok,
               "pipe bad linktype ret=%lld", (long long)r);
     }
+
+    /* Malformed pcapng EPB (no interfaces declared) must fail cleanly. */
+    {
+        buf_t ng;
+        uint8_t shb[28];
+        uint8_t epb[40];
+        b_init(&ng);
+        memset(shb, 0, sizeof(shb));
+        shb[0] = 0x0a; shb[1] = 0x0d; shb[2] = 0x0d; shb[3] = 0x0a;
+        shb[4] = 28; /* block total length (LE) */
+        shb[8] = 0x4d; shb[9] = 0x3c; shb[10] = 0x2b; shb[11] = 0x1a;
+        shb[24] = 28;
+        b_bytes(&ng, shb, sizeof(shb));
+        memset(epb, 0, sizeof(epb));
+        epb[0] = 6; /* Enhanced Packet Block */
+        epb[4] = 40; /* total length */
+        epb[36] = 40; /* trailing total length */
+        b_bytes(&ng, epb, sizeof(epb));
+        r = file_capture_bytes(ng.d, ng.n, cap_cb, &ctx);
+        CHECK(r == NP_ERR_FORMAT, "pcapng bad EPB ret=%lld", (long long)r);
+    }
 }
 
 /* ------------------------------------------------------------------------- */

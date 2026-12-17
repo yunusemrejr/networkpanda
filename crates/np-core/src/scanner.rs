@@ -768,13 +768,15 @@ pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsRecord> {
             }
             12 => {
                 // PTR
-                if let Some((target, _)) = decode_dns_name(pkt, rstart) {
-                    out.push(MdnsRecord {
-                        name,
-                        rr_type,
-                        value: target,
-                        ip: None,
-                    });
+                if let Some((target, tnext)) = decode_dns_name(pkt, rstart) {
+                    if tnext <= rend {
+                        out.push(MdnsRecord {
+                            name,
+                            rr_type,
+                            value: target,
+                            ip: None,
+                        });
+                    }
                 }
             }
             16 => {
@@ -804,13 +806,15 @@ pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsRecord> {
                 // SRV
                 if rdlen >= 6 {
                     let port = u16::from_be_bytes([pkt[rstart + 4], pkt[rstart + 5]]);
-                    if let Some((target, _)) = decode_dns_name(pkt, rstart + 6) {
-                        out.push(MdnsRecord {
-                            name,
-                            rr_type,
-                            value: format!("{}:{}", target, port),
-                            ip: None,
-                        });
+                    if let Some((target, tnext)) = decode_dns_name(pkt, rstart + 6) {
+                        if tnext <= rend {
+                            out.push(MdnsRecord {
+                                name,
+                                rr_type,
+                                value: format!("{}:{}", target, port),
+                                ip: None,
+                            });
+                        }
                     }
                 }
             }
@@ -1305,7 +1309,7 @@ fn read_with_deadline(
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                break;
+                continue;
             }
             Err(_) => break,
         }
@@ -2695,4 +2699,45 @@ mod tests {
             assert_eq!(i.ipv4.len(), i.netmask.len());
         }
     }
+    #[test]
+    fn read_with_deadline_waits_through_timeout_slices() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let writer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.write_all(b"HTTP/1.0 200 OK\r\n").unwrap();
+            stream.flush().unwrap();
+            thread::sleep(Duration::from_millis(180));
+            stream.write_all(b"Server: split/1.0\r\n\r\n").unwrap();
+            stream.flush().unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let deadline = Instant::now() + Duration::from_millis(800);
+        let data = read_with_deadline(&mut stream, 1024, deadline, None);
+        writer.join().unwrap();
+        let text = String::from_utf8_lossy(&data);
+        assert!(
+            text.contains("Server: split/1.0"),
+            "banner truncated after first timeout slice: {:?}",
+            text
+        );
+    }
+    #[test]
+    fn read_with_deadline_still_terminates_at_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept");
+            thread::sleep(Duration::from_millis(700));
+        });
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(220);
+        let data = read_with_deadline(&mut stream, 1024, deadline, None);
+        let elapsed = started.elapsed();
+        assert!(data.is_empty());
+        assert!(elapsed < Duration::from_millis(600), "elapsed {:?}", elapsed);
+        handle.join().unwrap();
+    }
+
 }

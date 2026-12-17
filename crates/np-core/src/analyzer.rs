@@ -367,6 +367,8 @@ const FLOW_PRUNE_TARGET: usize = 6000;
 const MAX_DEVICES: usize = 1024;
 const MAX_MAC_ENTRIES: usize = 2048;
 const MAX_STR_LEN: usize = 120;
+const MAX_SERVICES_PER_DEVICE: usize = 32;
+const DNS_EVENTS_CAP: usize = 512;
 const OWN_SCAN_GRACE_SECS: f64 = 8.0;
 const DNS_WINDOW_SECS: f64 = 120.0;
 const FINDING_GRACE_SECS: f64 = 45.0;
@@ -714,6 +716,24 @@ impl DeviceState {
         }
     }
 
+    fn add_service(&mut self, svc: &str) {
+        let trimmed = trim_str(svc.trim().trim_end_matches('.'));
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.services.len() >= MAX_SERVICES_PER_DEVICE && !self.services.contains(&trimmed) {
+            return;
+        }
+        self.services.insert(trimmed);
+    }
+
+    fn set_hostname(&mut self, name: &str) {
+        let trimmed = trim_str(name.trim());
+        if !trimmed.is_empty() {
+            self.hostname = Some(trimmed);
+        }
+    }
+
     fn prune_buckets(&mut self, now: f64) {
         let cutoff = now.floor() as i64 - 70;
         while let Some((&sec, _)) = self.buckets.iter().next() {
@@ -884,6 +904,10 @@ impl Analyzer {
     }
 
     fn ensure_device(&mut self, ip: Ipv4Addr, ts: f64, source: &str) -> &mut DeviceState {
+        if !self.devices.contains_key(&ip) && self.devices.len() >= MAX_DEVICES * 2 {
+            let target = MAX_DEVICES - MAX_DEVICES / 4;
+            self.evict_extra_devices(target);
+        }
         let seed = self.seed;
         let dev = self
             .devices
@@ -922,6 +946,12 @@ impl Analyzer {
         let vendor = scanner::oui_vendor(mac);
         let randomized = scanner::is_randomized_mac(mac);
         self.mac_to_ip.insert(*mac, ip);
+        while self.mac_to_ip.len() > MAX_MAC_ENTRIES {
+            let Some(key) = self.mac_to_ip.keys().next().copied() else {
+                break;
+            };
+            self.mac_to_ip.remove(&key);
+        }
         let dev = self.ensure_device(ip, ts, source);
         if dev.mac.is_none() {
             dev.mac = Some(mac_str);
@@ -955,8 +985,8 @@ impl Analyzer {
                     };
                     if let Some(ip) = ip {
                         let dev = self.ensure_device(ip, ts, "dhcp");
-                        dev.hostname = Some(pkt.app_data.clone());
-                        dev.services.insert("dhcp".to_owned());
+                        dev.set_hostname(&pkt.app_data);
+                        dev.add_service("dhcp");
                         dev.class_dirty = true;
                     }
                 }
@@ -972,17 +1002,12 @@ impl Analyzer {
                 if !ip.is_unspecified() {
                     let dev = self.ensure_device(ip, ts, "mdns");
                     if !pkt.app_data.is_empty() {
-                        let svc = pkt.app_data.trim_end_matches('.').to_owned();
-                        dev.services.insert(svc);
+                        dev.add_service(&pkt.app_data);
                     }
-                    if !pkt.app_extra.is_empty() {
+                    if !pkt.app_extra.is_empty() && dev.hostname.is_none() {
                         let target = pkt.app_extra.trim_end_matches('.');
-                        if dev.hostname.is_none() {
-                            if let Some(stripped) = target.strip_suffix(".local") {
-                                if !stripped.is_empty() {
-                                    dev.hostname = Some(stripped.to_owned());
-                                }
-                            }
+                        if let Some(stripped) = target.strip_suffix(".local") {
+                            dev.set_hostname(stripped);
                         }
                     }
                     dev.class_dirty = true;
@@ -991,9 +1016,9 @@ impl Analyzer {
             ffi::NP_APP_SSDP => {
                 if self.ctx.is_lan_ip(src) {
                     let dev = self.ensure_device(src, ts, "ssdp");
-                    dev.services.insert("ssdp".to_owned());
+                    dev.add_service("ssdp");
                     if !pkt.app_data.is_empty() {
-                        dev.services.insert(format!(
+                        dev.add_service(&format!(
                             "ssdp:{}",
                             pkt.app_data.chars().take(24).collect::<String>()
                         ));
@@ -1004,19 +1029,19 @@ impl Analyzer {
             ffi::NP_APP_SSH_BANNER => {
                 if self.ctx.is_lan_ip(dst) && !pkt.app_data.is_empty() {
                     let dev = self.ensure_device(dst, ts, "traffic");
-                    dev.services.insert("ssh".to_owned());
+                    dev.add_service("ssh");
                 }
             }
             ffi::NP_APP_RTSP_SERVER => {
                 if self.ctx.is_lan_ip(src) {
                     let dev = self.ensure_device(src, ts, "traffic");
-                    dev.services.insert("rtsp".to_owned());
+                    dev.add_service("rtsp");
                 }
             }
             ffi::NP_APP_HTTP_SERVER => {
                 if self.ctx.is_lan_ip(src) {
                     let dev = self.ensure_device(src, ts, "traffic");
-                    dev.services.insert("http".to_owned());
+                    dev.add_service("http");
                 }
             }
             _ => {}
@@ -1207,7 +1232,7 @@ impl Analyzer {
             if flow.last_pkt_ts > 0.0 && ts >= flow.last_pkt_ts {
                 let delta = ts - flow.last_pkt_ts;
                 if delta > 0.0 {
-                    flow.ia_count += 1;
+                    flow.ia_count = flow.ia_count.saturating_add(1);
                     let n = flow.ia_count as f64;
                     let diff = delta - flow.ia_mean;
                     flow.ia_mean += diff / n;
@@ -1217,7 +1242,12 @@ impl Analyzer {
             if ts > flow.last_pkt_ts {
                 flow.last_pkt_ts = ts;
             }
-            flow.last_ts = ts;
+            if ts < flow.first_ts {
+                flow.first_ts = ts;
+            }
+            if ts > flow.last_ts {
+                flow.last_ts = ts;
+            }
             flow.packets += 1;
             flow.bytes += wire;
             flow.payload_bytes += pkt.payload_len as u64;
@@ -1409,6 +1439,9 @@ impl Analyzer {
                     break;
                 }
             }
+            while dev.dns_events.len() > DNS_EVENTS_CAP {
+                dev.dns_events.pop_front();
+            }
         }
 
         // Global direction counters for the area chart.
@@ -1481,6 +1514,47 @@ impl Analyzer {
         }
     }
 
+    fn evict_extra_devices(&mut self, target: usize) {
+        let mut evictable: Vec<(f64, Ipv4Addr)> = self
+            .devices
+            .values()
+            .filter(|d| !d.is_local && !d.is_gateway && d.finding_ids.is_empty())
+            .map(|d| (d.last_seen, d.ip))
+            .collect();
+        evictable.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        for (_, ip) in evictable {
+            if self.devices.len() <= target {
+                break;
+            }
+            self.devices.remove(&ip);
+            self.findings.retain(|_, f| f.device_ip != Some(ip));
+        }
+        if self.devices.len() > target {
+            let mut rest: Vec<(f64, Ipv4Addr)> = self
+                .devices
+                .values()
+                .filter(|d| !d.is_local && !d.is_gateway)
+                .map(|d| (d.last_seen, d.ip))
+                .collect();
+            rest.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            for (_, ip) in rest {
+                if self.devices.len() <= target {
+                    break;
+                }
+                self.devices.remove(&ip);
+                self.findings.retain(|_, f| f.device_ip != Some(ip));
+            }
+        }
+    }
+
     fn prune(&mut self, now: f64) {
         let flow_cutoff = now - 300.0;
         self.flows.retain(|_, f| f.last_ts >= flow_cutoff);
@@ -1507,44 +1581,7 @@ impl Analyzer {
         }
         if self.devices.len() > MAX_DEVICES {
             let target = MAX_DEVICES - MAX_DEVICES / 4;
-            let mut evictable: Vec<(f64, Ipv4Addr)> = self
-                .devices
-                .values()
-                .filter(|d| !d.is_local && !d.is_gateway && d.finding_ids.is_empty())
-                .map(|d| (d.last_seen, d.ip))
-                .collect();
-            evictable.sort_by(|a, b| {
-                a.0.partial_cmp(&b.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-            for (_, ip) in evictable {
-                if self.devices.len() <= target {
-                    break;
-                }
-                self.devices.remove(&ip);
-                self.findings.retain(|_, f| f.device_ip != Some(ip));
-            }
-            if self.devices.len() > MAX_DEVICES {
-                let mut rest: Vec<(f64, Ipv4Addr)> = self
-                    .devices
-                    .values()
-                    .filter(|d| !d.is_local && !d.is_gateway)
-                    .map(|d| (d.last_seen, d.ip))
-                    .collect();
-                rest.sort_by(|a, b| {
-                    a.0.partial_cmp(&b.0)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.1.cmp(&b.1))
-                });
-                for (_, ip) in rest {
-                    if self.devices.len() <= target {
-                        break;
-                    }
-                    self.devices.remove(&ip);
-                    self.findings.retain(|_, f| f.device_ip != Some(ip));
-                }
-            }
+            self.evict_extra_devices(target);
         }
         self.mac_to_ip.retain(|_, ip| self.devices.contains_key(ip));
         while self.mac_to_ip.len() > MAX_MAC_ENTRIES {
@@ -2567,17 +2604,13 @@ impl Analyzer {
                 }
             }
             if let Some(h) = &host.hostname {
-                if !h.is_empty() {
-                    dev.hostname = Some(h.clone());
-                }
+                dev.set_hostname(h);
             }
             for p in &host.open_ports {
                 dev.open_ports.insert(*p);
             }
             for s in &host.services {
-                if !s.is_empty() {
-                    dev.services.insert(s.clone());
-                }
+                dev.add_service(s);
             }
             for d in &host.discovered_by {
                 if !d.is_empty() {
@@ -3474,6 +3507,102 @@ mod tests {
         assert!(
             snap.findings.iter().any(|f| f.category == "scan"),
             "unexplained SYN sweep must still be detected"
+        );
+    }
+    #[test]
+    fn out_of_order_packets_keep_flow_timestamps_monotonic() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let base = 1_800_000_000.0;
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let peer = Ipv4Addr::new(192, 168, 1, 50);
+        a.on_packet(&syn(base + 1000.0, local, peer, 443));
+        a.on_packet(&syn(base + 600.0, local, peer, 443));
+        let snap = a.snapshot();
+        let flow = snap.flows.first().expect("flow present");
+        assert_eq!(flow.first_seen, base + 600.0);
+        assert_eq!(flow.last_seen, base + 1000.0);
+    }
+
+    #[test]
+    fn dns_event_window_is_bounded() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let base = 1_800_000_000.0;
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let resolver = Ipv4Addr::new(192, 168, 1, 1);
+        for i in 0..(DNS_EVENTS_CAP * 2) {
+            let mut q = dns_query(
+                base + i as f64 * 0.001,
+                local,
+                resolver,
+                "bounded.example",
+                1,
+            );
+            q.src_port = 53000 + (i % 100) as u16;
+            a.on_packet(&q);
+        }
+        let dev = a.devices.get(&local).expect("local device");
+        assert!(
+            dev.dns_events.len() <= DNS_EVENTS_CAP,
+            "dns event buffer grew to {}",
+            dev.dns_events.len()
+        );
+    }
+
+    #[test]
+    fn mdns_services_and_dhcp_hostnames_are_trimmed_and_capped() {
+        let mut a = Analyzer::new(ctx(), true, 9);
+        let ip = Ipv4Addr::new(192, 168, 1, 50);
+        let dst = Ipv4Addr::new(192, 168, 1, 255);
+        let mut p = Packet::default();
+        p.app_kind = ffi::NP_APP_MDNS;
+        p.src_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x50];
+        for i in 0..100 {
+            p.app_data = format!("_svc{}.{}", i, "a".repeat(200));
+            p.app_extra = format!("{}.local", "h".repeat(200));
+            a.note_app_side_effects(&p, ip, dst, 1000.0 + i as f64);
+        }
+        let dev = a.devices.get(&ip).expect("mdns device");
+        assert!(dev.services.len() <= MAX_SERVICES_PER_DEVICE);
+        assert!(dev
+            .services
+            .iter()
+            .all(|s| s.chars().count() <= MAX_STR_LEN));
+        assert!(dev
+            .hostname
+            .as_ref()
+            .is_some_and(|h| h.chars().count() <= MAX_STR_LEN));
+
+        let mut d = Packet::default();
+        d.app_kind = ffi::NP_APP_DHCP;
+        d.app_data = "d".repeat(300);
+        a.note_app_side_effects(&d, ip, dst, 1100.0);
+        let dev = a.devices.get(&ip).expect("dhcp device");
+        assert_eq!(
+            dev.hostname.as_deref().map(|h| h.chars().count()),
+            Some(MAX_STR_LEN)
+        );
+    }
+
+    #[test]
+    fn device_table_is_bounded_under_spoofed_source_burst() {
+        let mut c = ctx();
+        c.subnets = vec![(Ipv4Addr::new(10, 0, 0, 0), 8)];
+        let mut a = Analyzer::new(c, true, 3);
+        let base = 1_800_000_000.0;
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        for i in 0..(MAX_DEVICES * 2 + 200) {
+            let src = Ipv4Addr::new(
+                10,
+                1 + (i / 60000) as u8,
+                ((i / 250) % 250) as u8,
+                (i % 250 + 1) as u8,
+            );
+            a.on_packet(&syn(base + i as f64 * 0.00001, src, local, 443));
+        }
+        assert!(
+            a.devices.len() <= MAX_DEVICES * 2,
+            "device table grew to {}",
+            a.devices.len()
         );
     }
 }

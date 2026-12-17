@@ -1132,28 +1132,31 @@ static uint64_t np_ng_ts_ns(uint64_t ts, uint8_t resol)
     unsigned i;
 
     if (resol & 0x80u) {
+        unsigned __int128 ns;
         exp = resol & 0x7fu;
         if (exp >= 64u)
-            return ts >> 40 ? UINT64_MAX : ts;
-        if (exp == 0u)
-            return ts;
-        return (ts / (1ull << exp)) * 1000000000ull +
-               ((ts % (1ull << exp)) * 1000000000ull) / (1ull << exp);
+            return UINT64_MAX;
+        ns = ((unsigned __int128)ts * 1000000000ull) >> exp;
+        return ns > UINT64_MAX ? UINT64_MAX : (uint64_t)ns;
     }
-    if (resol == 6u)
-        return ts > UINT64_MAX / 1000ull ? UINT64_MAX : ts * 1000ull;
     if (resol < 9u) {
-        for (i = resol; i < 9u; i++)
+        for (i = resol; i < 9u; i++) {
+            if (mul > UINT64_MAX / 10ull)
+                return UINT64_MAX;
             mul *= 10ull;
+        }
         if (ts > UINT64_MAX / mul)
             return UINT64_MAX;
         return ts * mul;
     }
     if (resol == 9u)
         return ts;
-    for (i = 9u; i < resol; i++)
+    for (i = 9u; i < resol; i++) {
+        if (mul > UINT64_MAX / 10ull)
+            return 0;
         mul *= 10ull;
-    return mul == 0 ? 0 : ts / mul;
+    }
+    return ts / mul;
 }
 
 static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
@@ -1292,16 +1295,20 @@ static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
             uint64_t ts;
             np_packet_t pkt;
             int pr;
-            if (clen < 20u)
+            if (clen < 20u) {
+                free(buf);
                 return NP_ERR_FORMAT;
+            }
             ifid = be ? np_be32(buf) : np_le32(buf);
             tsh = be ? np_be32(buf + 4) : np_le32(buf + 4);
             tsl = be ? np_be32(buf + 8) : np_le32(buf + 8);
             caplen = be ? np_be32(buf + 12) : np_le32(buf + 12);
             origlen = be ? np_be32(buf + 16) : np_le32(buf + 16);
             if (ifid >= iface_count || caplen > NP_MAX_PCAP_RECORD ||
-                (uint64_t)caplen + 20ull > (uint64_t)clen)
+                (uint64_t)caplen + 20ull > (uint64_t)clen) {
+                free(buf);
                 return NP_ERR_FORMAT;
+            }
             linktype = ifaces[ifid].linktype;
             resol = ifaces[ifid].tsresol;
             if (np_capture_check_linktype(linktype) != 0)
