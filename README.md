@@ -10,6 +10,8 @@ external network dependency.
 
 ![networkpanda overview](docs/overview.png)
 
+![networkpanda timeline](docs/timeline.png)
+
 ## Quick start
 
 ```bash
@@ -41,8 +43,9 @@ when no display is available (useful for servers and CI screenshots).
 | Traffic | Which flows exist, between whom, and what kind of traffic are they? |
 | Threats | Why a finding exists, what was observed, and the concrete next action. |
 | Network | Topology at a glance, scan controls, discovery results and ML engine status. |
+| Timeline | What happened, in order: findings, resolutions, device activity and scans, with an incident brief and risk trajectory. |
 
-Keys: `1`–`5` switch views, `S` starts a discovery scan, `/` focuses search,
+Keys: `1`–`6` switch views, `S` starts a discovery scan, `/` focuses search,
 `Esc` clears the current selection or search.
 
 ## CLI
@@ -58,7 +61,7 @@ MODES
 OPTIONS
   --iface <NAME>        Capture interface (default: auto)
   --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-  --view <NAME|0-4>     Start view: overview, devices, traffic, threats, network
+  --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
   --device <IP>         Select this device at startup
   --query <TEXT>        Pre-fill the device/traffic search
   --screenshot <PNG>    Save one frame to PNG and exit
@@ -78,10 +81,13 @@ Headless examples:
 ./run.sh --scan-only --json > scan.json
 ./run.sh --seconds 5 --json > live.json
 ./run.sh --demo --view threats --screenshot threats.png
+./run.sh --demo --view timeline --screenshot timeline.png
 ```
 
-`--json` output is the full `Snapshot` model: capture metadata, totals, devices,
-flows, findings, recommendations, traffic history, scan summary and ML state.
+`--json` output is the full `Snapshot` model: capture metadata, monotonic session
+totals, devices with risk deltas and risk history, flows, active and resolved
+findings, linked timeline events, recommendations, traffic history, scan summary
+and ML state.
 
 ## What it does under the hood
 
@@ -94,7 +100,12 @@ flows, findings, recommendations, traffic history, scan summary and ML state.
   per-device bandwidth buckets, ARP/DNS/HTTP/TLS/SSH evidence, asset guesses
   and exposure. Generates findings for exposed services, port scans, bulk
   exfiltration, DNS tunnelling and streaming anomalies, each with a concrete
-  recommendation.
+  recommendation. Findings keep their first-seen time, accumulate evidence and
+  move to a bounded resolved archive when the condition clears. DNS heuristics
+  use a sliding 2-minute window, session totals stay cumulative across flow
+  eviction, and each device carries a risk delta plus a 5-minute risk history.
+  Every detection, escalation, resolution, scan and device discovery emits a
+  linked timeline event.
 - **Discovery** (`crates/np-core/src/scanner.rs`): enumerates local interfaces,
   probes the local subnets with ICMP/ARP/SSDP/mDNS/TCP connect probes, and
   identifies hosts, vendors and common services without external tools.
@@ -128,11 +139,13 @@ docs/                  screenshots
 scripts/check.sh       # C + C++ tests, cargo test, workspace check
 ./run.sh --version
 ./run.sh --scan-only --json
+./run.sh --demo --view timeline --screenshot timeline.png
 ```
 
 The C test suite covers parser and pcap error paths; C++ tests cover
 classification, anomaly scoring and ML self-test. Rust tests cover the FFI
-wrappers, scanner helpers and the local probe path.
+wrappers, scanner helpers, the local probe path, cumulative totals across flow
+eviction, DNS-window expiry, finding resolution archives and risk deltas.
 
 ## Privacy and safety
 

@@ -1318,6 +1318,22 @@ impl Backend for PreviewBackend {
             (total * down_share, total * (1.0 - down_share))
         };
 
+        // Risk trajectory: a deterministic recent ramp for flagged devices,
+        // gentle drift for healthy ones, sampled every 5 seconds.
+        let risk_at = |d: &DeviceDef, t: f32| -> f32 {
+            let phase = d.ip.octets()[3] as f32;
+            let wave = 0.8 * (t * 0.13 + phase).sin();
+            if d.risk >= 70.0 {
+                let ramp = ((t - (sim_t as f32 - 150.0)) / 150.0).clamp(0.0, 1.0);
+                (26.0 + (d.risk - 26.0) * ramp + wave * 0.4).clamp(0.0, 100.0)
+            } else if d.risk >= 45.0 {
+                let ramp = ((t - (sim_t as f32 - 120.0)) / 120.0).clamp(0.0, 1.0);
+                ((d.risk - 14.0) + 14.0 * ramp + wave).clamp(0.0, 100.0)
+            } else {
+                (d.risk + wave).clamp(0.0, 100.0)
+            }
+        };
+
         // Build devices
         let mut devices: Vec<Device> = defs
             .iter()
@@ -1337,6 +1353,11 @@ impl Backend for PreviewBackend {
                 let first_seen = started + 20.0 + (d.ip.octets()[3] as f64) * 4.0;
                 let last_seen = now - 0.5 - (d.ip.octets()[3] % 5) as f64 * 0.4;
                 let finding_ids = finding_ids_for(d.ip);
+                let risk_now = risk_at(d, sim_t as f32);
+                let risk_delta = risk_now - risk_at(d, sim_t as f32 - 5.0);
+                let risk_history: Vec<f32> = (0..60)
+                    .map(|i| risk_at(d, sim_t as f32 - (59 - i) as f32 * 5.0))
+                    .collect();
                 Device {
                     ip: d.ip,
                     mac: Some(d.mac.to_owned()),
@@ -1367,8 +1388,10 @@ impl Backend for PreviewBackend {
                     bandwidth_up: bw_up,
                     active_flows: flow_count_by_dev.get(&d.ip).copied().unwrap_or(0),
                     unique_peers: peer_sets.get(&d.ip).map(|v| v.len() as u32).unwrap_or(0),
-                    risk: d.risk,
-                    risk_level: RiskLevel::from_score(d.risk),
+                    risk: risk_now,
+                    risk_level: RiskLevel::from_score(risk_now),
+                    risk_delta,
+                    risk_history,
                     anomaly: (d.anomaly
                         + 0.03 * (sim_t as f32 * 0.4 + d.ip.octets()[3] as f32).sin())
                     .clamp(0.0, 1.0),
@@ -1462,6 +1485,7 @@ impl Backend for PreviewBackend {
 
         // Findings
         let findings = build_findings(now, started);
+        let resolved_findings = build_resolved_findings(now, started);
         let recs = build_recommendations();
 
         let devs_online = devices.iter().filter(|d| d.online).count();
@@ -1483,8 +1507,8 @@ impl Backend for PreviewBackend {
             .count();
         let findings_high = findings.iter().filter(|f| f.severity.rank() >= 3).count();
         let findings_total = findings.len();
-        let bytes_total: u64 = devices.iter().map(|d| d.bytes_down + d.bytes_up).sum();
-        let packets: u64 = flows.iter().map(|f| f.packets).sum();
+        let packets: u64 = 182_450 + (elapsed * 240.0) as u64;
+        let bytes_total: u64 = 214_870_000 + (elapsed * 2_600_000.0) as u64;
 
         let flow_infers = 18_400u64 + (elapsed * 46.0) as u64;
         let flow_infer_ns = flow_infers * 1_350 + 27_000;
@@ -1511,8 +1535,8 @@ impl Backend for PreviewBackend {
             link: "synthetic".to_owned(),
             running: true,
             error: None,
-            packets: 182_450 + (elapsed * 240.0) as u64,
-            bytes: 214_870_000 + (elapsed * 2_600_000.0) as u64,
+            packets,
+            bytes: bytes_total,
             dropped: 0,
             packet_rate: 2_360.0 + 180.0 * (sim_t as f32 * 0.7).sin(),
             mbps: cur_down + cur_up,
@@ -1545,6 +1569,7 @@ impl Backend for PreviewBackend {
             devices,
             flows,
             findings,
+            resolved_findings,
             recommendations: recs,
             traffic_history,
             class_totals,
@@ -1620,6 +1645,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
             first_seen: started + 1_480.0,
             last_seen: now - 2.0,
             hits: 1,
+            resolved_at: None,
         },
         Finding {
             id: "scan:192.168.140.201".to_owned(),
@@ -1637,6 +1663,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
             first_seen: started + 1_200.0,
             last_seen: now - 8.0,
             hits: 3,
+            resolved_at: None,
         },
         Finding {
             id: "dns:192.168.140.201".to_owned(),
@@ -1654,6 +1681,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
             first_seen: started + 900.0,
             last_seen: now - 14.0,
             hits: 412,
+            resolved_at: None,
         },
         Finding {
             id: "exposure:192.168.140.201".to_owned(),
@@ -1671,6 +1699,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
             first_seen: started + 250.0,
             last_seen: now - 22.0,
             hits: 5,
+            resolved_at: None,
         },
         Finding {
             id: "device:192.168.140.95".to_owned(),
@@ -1688,8 +1717,30 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
             first_seen: started + 1_700.0,
             last_seen: now - 45.0,
             hits: 2,
+            resolved_at: None,
         },
     ]
+}
+
+fn build_resolved_findings(now: f64, started: f64) -> Vec<Finding> {
+    vec![Finding {
+        id: "beacon:192.168.140.57".to_owned(),
+        severity: Severity::Low,
+        category: "beacon".to_owned(),
+        title: "Periodic connection from iPhone".to_owned(),
+        device_ip: Some(IPHONE),
+        device_name: "iPhone".to_owned(),
+        detail: "iPhone contacted 17.253.144.10 18 times, about every 30 seconds with 4% jitter. The pattern stopped after an app update."
+            .to_owned(),
+        meaning: "Small, regular outbound connections can be malware checking in, though apps also poll on a schedule."
+            .to_owned(),
+        advice: "No action needed now — the polling stopped and the destination is an Apple service."
+            .to_owned(),
+        first_seen: started + 240.0,
+        last_seen: now - 480.0,
+        hits: 18,
+        resolved_at: Some(now - 420.0),
+    }]
 }
 
 fn build_recommendations() -> Vec<Recommendation> {
@@ -1738,66 +1789,99 @@ fn build_recommendations() -> Vec<Recommendation> {
 }
 
 fn build_events(now: f64) -> Vec<EventItem> {
-    let mk = |delta: f64, kind: &str, text: &str, severity: Severity| EventItem {
+    let mk = |delta: f64,
+              kind: &str,
+              text: &str,
+              severity: Severity,
+              device_ip: Option<Ipv4Addr>,
+              finding_id: Option<&str>| EventItem {
         t: now - delta,
         kind: kind.to_owned(),
         text: text.to_owned(),
         severity,
+        device_ip,
+        finding_id: finding_id.map(str::to_owned),
     };
     vec![
         mk(
             2.0,
             "exfil",
-            "IPC-001 uploaded 62.4 MB to dropzone.example",
+            "Large upload from IPC-001 to dropzone.example",
             Severity::Critical,
+            Some(IPC),
+            Some("exfil:192.168.140.201"),
         ),
         mk(
             8.0,
             "scan",
-            "Port scan detected from IPC-001 (3 hosts)",
+            "Port scan detected from IPC-001",
             Severity::High,
+            Some(IPC),
+            Some("scan:192.168.140.201"),
         ),
         mk(
             14.0,
             "exposure",
-            "Telnet port 23 exposed on IPC-001",
+            "Telnet open on IPC-001",
             Severity::Medium,
+            Some(IPC),
+            Some("exposure:192.168.140.201"),
         ),
         mk(
             22.0,
             "dns",
-            "DNS tunneling pattern on IPC-001 (412 TXT queries)",
+            "DNS tunneling pattern on IPC-001",
             Severity::High,
+            Some(IPC),
+            Some("dns:192.168.140.201"),
         ),
         mk(
             36.0,
             "streaming",
             "LivingRoomTV started streaming netflix.com",
             Severity::Info,
+            Some(TV),
+            None,
         ),
         mk(
             52.0,
             "remote",
             "front-door-cam opened a cloud stream",
             Severity::Info,
+            Some(CAM),
+            None,
         ),
         mk(
             74.0,
             "iot",
             "esp-plug-01 reconnected to MQTT broker",
             Severity::Info,
+            Some(ESP),
+            None,
         ),
         mk(
             96.0,
             "device",
             "iPhone joined 192.168.140.0/24",
             Severity::Info,
+            Some(IPHONE),
+            None,
         ),
         mk(
             160.0,
             "scan",
             "Network scan finished — 11 hosts found",
             Severity::Low,
+            None,
+            None,
+        ),
+        mk(
+            420.0,
+            "resolved",
+            "Resolved: Periodic connection from iPhone",
+            Severity::Low,
+            Some(IPHONE),
+            Some("beacon:192.168.140.57"),
         ),
     ]
 }
@@ -1816,6 +1900,12 @@ mod tests {
         assert!(!snap.flows.is_empty());
         assert!(snap.flows.len() >= 25 && snap.flows.len() <= 45);
         assert!(!snap.findings.is_empty());
+        assert_eq!(snap.resolved_findings.len(), 1);
+        assert!(snap.resolved_findings[0].resolved_at.is_some());
+        assert!(snap
+            .events
+            .iter()
+            .any(|e| e.kind == "resolved" && e.finding_id.is_some()));
         assert_eq!(snap.recommendations.len(), 4);
         assert!(!snap.class_totals.is_empty());
         assert!(snap.class_totals.len() >= 10);
@@ -1836,6 +1926,8 @@ mod tests {
         assert!(ipc.risk >= 80.0);
         assert!(ipc.open_ports.contains(&23));
         assert_eq!(ipc.finding_ids.len(), 4);
+        assert_eq!(ipc.risk_history.len(), 60);
+        assert!(ipc.risk_delta > 0.0);
         let local = snap
             .devices
             .iter()
@@ -1844,6 +1936,8 @@ mod tests {
         assert_eq!(local.display_name, "panda-workstation");
         assert!(snap.totals.down_mbps > 5.0);
         assert!((snap.totals.down_mbps + snap.totals.up_mbps - snap.capture.mbps).abs() < 1e-3);
+        assert_eq!(snap.totals.packets, snap.capture.packets);
+        assert_eq!(snap.totals.bytes_total, snap.capture.bytes);
         // ML: µs/infer in sane range
         let us = snap.ml.flow_infer_ns as f64 / snap.ml.flow_infers.max(1) as f64 / 1000.0;
         assert!(us > 0.5 && us < 5.0, "infer latency {us}");

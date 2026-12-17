@@ -26,7 +26,7 @@ pub trait Backend: Send + 'static {
 
 #[derive(Clone, Debug, Default)]
 pub struct GuiOptions {
-    /// 0 overview, 1 devices, 2 traffic, 3 threats, 4 network.
+    /// 0 overview, 1 devices, 2 traffic, 3 threats, 4 network, 5 timeline.
     pub start_view: Option<usize>,
     /// Save one PNG then exit 0.
     pub screenshot: Option<PathBuf>,
@@ -43,6 +43,17 @@ pub enum View {
     Traffic,
     Threats,
     Network,
+    Timeline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TimelineLens {
+    #[default]
+    All,
+    Threats,
+    Devices,
+    Scans,
+    Resolved,
 }
 
 impl View {
@@ -52,6 +63,7 @@ impl View {
             2 => View::Traffic,
             3 => View::Threats,
             4 => View::Network,
+            5 => View::Timeline,
             _ => View::Overview,
         }
     }
@@ -62,6 +74,7 @@ impl View {
             View::Traffic => 2,
             View::Threats => 3,
             View::Network => 4,
+            View::Timeline => 5,
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -71,6 +84,7 @@ impl View {
             "traffic" | "2" => Some(View::Traffic),
             "threats" | "3" => Some(View::Threats),
             "network" | "4" => Some(View::Network),
+            "timeline" | "5" => Some(View::Timeline),
             _ => None,
         }
     }
@@ -81,6 +95,7 @@ impl View {
             View::Traffic => "Traffic",
             View::Threats => "Threats",
             View::Network => "Network",
+            View::Timeline => "Timeline",
         }
     }
 }
@@ -97,6 +112,8 @@ pub struct UiState {
     pub focus_traffic_search: bool,
     pub error_dismissed: bool,
     pub selected_finding: Option<String>,
+    pub selected_event: Option<String>,
+    pub timeline_lens: TimelineLens,
 }
 
 impl Default for View {
@@ -216,15 +233,18 @@ impl App {
             let has_filters = !self.state.device_search.is_empty()
                 || !self.state.traffic_search.is_empty()
                 || self.state.device_filter.is_some()
-                || self.state.traffic_class.is_some();
+                || self.state.traffic_class.is_some()
+                || self.state.timeline_lens != TimelineLens::All;
             if has_filters {
                 self.state.device_search.clear();
                 self.state.traffic_search.clear();
                 self.state.device_filter = None;
                 self.state.traffic_class = None;
+                self.state.timeline_lens = TimelineLens::All;
             } else {
                 self.state.selected_device = None;
                 self.state.selected_finding = None;
+                self.state.selected_event = None;
             }
             ctx.memory_mut(|m| m.stop_text_input());
             return;
@@ -239,6 +259,7 @@ impl App {
                 i.key_pressed(Key::Num3),
                 i.key_pressed(Key::Num4),
                 i.key_pressed(Key::Num5),
+                i.key_pressed(Key::Num6),
             ]
         });
         for (idx, pressed) in keys.iter().enumerate() {
@@ -433,6 +454,7 @@ fn draw_view(
         View::Traffic => views::traffic::show(ui, rect, snap, state, time),
         View::Threats => views::threats::show(ui, rect, snap, state, time),
         View::Network => views::network::show(ui, rect, snap, state, backend, ml_rate, time),
+        View::Timeline => views::timeline::show(ui, rect, snap, state, time),
     }
 }
 
@@ -602,6 +624,7 @@ fn draw_sidebar(
             snap.totals.findings_high + snap.totals.risk_critical > 0,
         ),
         (View::Network, None, false),
+        (View::Timeline, None, false),
     ];
     let row_h = 34.0;
     let mut y = rect.top() + 84.0;
@@ -682,7 +705,7 @@ fn draw_sidebar(
     // ---- Shortcut hints ----
     let hints = [
         ("/", "Search devices"),
-        ("1–5", "Switch view"),
+        ("1–6", "Switch view"),
         ("S", "Scan network"),
         ("Esc", "Clear selection"),
     ];
@@ -704,10 +727,7 @@ fn draw_sidebar(
         );
         hy += 30.0;
         for (key, label) in hints {
-            let chip = Rect::from_min_size(
-                Pos2::new(left + 14.0, hy - 9.0),
-                Vec2::new(34.0, 18.0),
-            );
+            let chip = Rect::from_min_size(Pos2::new(left + 14.0, hy - 9.0), Vec2::new(34.0, 18.0));
             painter.rect_filled(chip, CornerRadius::same(2), theme::PANEL2);
             painter.rect_stroke(
                 chip,

@@ -23,7 +23,7 @@ MODES:
 OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-    --view <NAME|0-4>     Start view: overview, devices, traffic, threats, network
+    --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
     --screenshot <PNG>    Save one frame to PNG and exit
@@ -36,7 +36,7 @@ OPTIONS:
     -V, --version         Show version
 
 KEYS:
-    1-5 views   S scan network   / search   Esc clear filter
+    1-6 views   S scan network   / search   Esc clear filter
 ";
 
 struct Cli {

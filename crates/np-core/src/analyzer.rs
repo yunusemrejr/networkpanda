@@ -368,6 +368,12 @@ const MAX_DEVICES: usize = 1024;
 const MAX_MAC_ENTRIES: usize = 2048;
 const MAX_STR_LEN: usize = 120;
 const OWN_SCAN_GRACE_SECS: f64 = 8.0;
+const DNS_WINDOW_SECS: f64 = 120.0;
+const FINDING_GRACE_SECS: f64 = 45.0;
+const RESOLVED_CAP: usize = 60;
+const RESOLVED_KEEP_SECS: f64 = 3600.0;
+const RISK_HISTORY_CAP: usize = 60;
+const RISK_SAMPLE_SECS: f64 = 5.0;
 
 fn trim_str(s: &str) -> String {
     if s.chars().count() <= MAX_STR_LEN {
@@ -631,13 +637,11 @@ struct DeviceState {
     anomaly: Option<AnomalyDetector>,
     anomaly_score: f32,
     anomaly_peak: f32,
-    dns_times: VecDeque<f64>,
-    dns_queries: u64,
-    dns_max_entropy: f32,
-    dns_max_len: u16,
-    dns_txt_queries: u64,
-    dns_long_queries: u64,
+    dns_events: VecDeque<DnsEvent>,
     risk: f32,
+    risk_delta: f32,
+    risk_history: VecDeque<f32>,
+    last_risk_sample: f64,
     finding_ids: Vec<String>,
     top_finding: Option<String>,
     recommendation: Option<String>,
@@ -652,6 +656,14 @@ struct MacConflict {
     new_mac: String,
     ts: f64,
     random: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DnsEvent {
+    t: f64,
+    len: u16,
+    entropy: f32,
+    txt: bool,
 }
 
 impl DeviceState {
@@ -682,13 +694,11 @@ impl DeviceState {
             anomaly: AnomalyDetector::new(8, seed ^ u32::from(ip)),
             anomaly_score: 0.0,
             anomaly_peak: 0.0,
-            dns_times: VecDeque::new(),
-            dns_queries: 0,
-            dns_max_entropy: 0.0,
-            dns_max_len: 0,
-            dns_txt_queries: 0,
-            dns_long_queries: 0,
+            dns_events: VecDeque::new(),
             risk: 0.0,
+            risk_delta: 0.0,
+            risk_history: VecDeque::new(),
+            last_risk_sample: 0.0,
             finding_ids: Vec::new(),
             top_finding: None,
             recommendation: None,
@@ -738,6 +748,7 @@ pub struct Analyzer {
     bytes_seen: u64,
     dropped: u64,
     findings: HashMap<String, Finding>,
+    resolved_findings: VecDeque<Finding>,
     events: VecDeque<EventItem>,
     scan: ScanSummary,
     capture: CaptureInfo,
@@ -772,6 +783,7 @@ impl Analyzer {
             bytes_seen: 0,
             dropped: 0,
             findings: HashMap::new(),
+            resolved_findings: VecDeque::new(),
             events: VecDeque::new(),
             scan: ScanSummary {
                 state: "idle".to_owned(),
@@ -1375,35 +1387,27 @@ impl Analyzer {
             dev.packets = dev.packets.saturating_add(1);
             dev.touch(ts);
         }
-        // DNS stats for tunneling detection (queries only).
+        // DNS stats for tunneling detection (queries only, windowed).
         if !flow_own_scan
             && pkt.app_kind == ffi::NP_APP_DNS_QUERY
             && !pkt.dns_is_response
             && !pkt.app_data.is_empty()
         {
+            let len = pkt.app_data.len().min(u16::MAX as usize) as u16;
+            let ent = dns_entropy(&pkt.app_data);
             let dev = self.ensure_device(device_ip, ts, "traffic");
-            dev.dns_queries = dev.dns_queries.saturating_add(1);
-            dev.dns_times.push_back(ts);
-            while let Some(&t) = dev.dns_times.front() {
-                if t < ts - 120.0 {
-                    dev.dns_times.pop_front();
+            dev.dns_events.push_back(DnsEvent {
+                t: ts,
+                len,
+                entropy: ent,
+                txt: pkt.dns_qtype == 16,
+            });
+            while let Some(ev) = dev.dns_events.front() {
+                if ev.t < ts - DNS_WINDOW_SECS {
+                    dev.dns_events.pop_front();
                 } else {
                     break;
                 }
-            }
-            let len = pkt.app_data.len().min(u16::MAX as usize) as u16;
-            let ent = dns_entropy(&pkt.app_data);
-            if ent > dev.dns_max_entropy {
-                dev.dns_max_entropy = ent;
-            }
-            if len > dev.dns_max_len {
-                dev.dns_max_len = len;
-            }
-            if pkt.dns_qtype == 16 {
-                dev.dns_txt_queries = dev.dns_txt_queries.saturating_add(1);
-            }
-            if len >= 30 {
-                dev.dns_long_queries = dev.dns_long_queries.saturating_add(1);
             }
         }
 
@@ -1493,9 +1497,9 @@ impl Analyzer {
         }
         for dev in self.devices.values_mut() {
             dev.prune_buckets(now);
-            while let Some(&t) = dev.dns_times.front() {
-                if t < now - 120.0 {
-                    dev.dns_times.pop_front();
+            while let Some(ev) = dev.dns_events.front() {
+                if ev.t < now - DNS_WINDOW_SECS {
+                    dev.dns_events.pop_front();
                 } else {
                     break;
                 }
@@ -1600,7 +1604,11 @@ impl Analyzer {
             } else {
                 0.0
             };
-            let dns_recent = dev.dns_times.iter().filter(|t| **t >= window_start).count() as f32;
+            let dns_recent = dev
+                .dns_events
+                .iter()
+                .filter(|e| e.t >= window_start)
+                .count() as f32;
             let syn_ratio = if flows_in_window > 0 {
                 syn_only as f32 / flows_in_window as f32
             } else {
@@ -1758,8 +1766,20 @@ impl Analyzer {
     // -----------------------------------------------------------------------
 
     fn push_event(&mut self, t: f64, kind: &str, text: &str, severity: Severity) {
+        self.push_event_linked(t, kind, text, severity, None, None);
+    }
+
+    fn push_event_linked(
+        &mut self,
+        t: f64,
+        kind: &str,
+        text: &str,
+        severity: Severity,
+        device_ip: Option<Ipv4Addr>,
+        finding_id: Option<&str>,
+    ) {
         if let Some(last) = self.events.back() {
-            if last.text == text && (t - last.t).abs() < 10.0 {
+            if last.text == text && last.kind == kind && (t - last.t).abs() < 10.0 {
                 return;
             }
         }
@@ -1768,14 +1788,24 @@ impl Analyzer {
             kind: kind.to_owned(),
             text: text.to_owned(),
             severity,
+            device_ip,
+            finding_id: finding_id.map(str::to_owned),
         });
-        while self.events.len() > 80 {
+        while self.events.len() > 160 {
             self.events.pop_front();
         }
     }
 
     fn recompute_findings(&mut self, now: f64) {
         let mut cand: Vec<Finding> = Vec::new();
+        while let Some(front) = self.resolved_findings.front() {
+            let resolved_at = front.resolved_at.unwrap_or(front.last_seen);
+            if now - resolved_at > RESOLVED_KEEP_SECS {
+                self.resolved_findings.pop_front();
+            } else {
+                break;
+            }
+        }
 
         // Per-device derived values.
         struct DevView {
@@ -1796,12 +1826,32 @@ impl Analyzer {
             mac_conflict: Option<MacConflict>,
         }
         let mut dev_views: Vec<DevView> = Vec::new();
+        let dns_window_start = now - DNS_WINDOW_SECS;
         for dev in self.devices.values() {
             let name = dev
                 .hostname
                 .clone()
                 .or_else(|| dev.vendor.clone())
                 .unwrap_or_else(|| format!("{}", dev.ip));
+            let mut dns_queries = 0u64;
+            let mut dns_max_len = 0u16;
+            let mut dns_max_entropy = 0.0f32;
+            let mut dns_txt = 0u64;
+            let mut dns_long = 0u64;
+            for ev in &dev.dns_events {
+                if ev.t < dns_window_start {
+                    continue;
+                }
+                dns_queries += 1;
+                dns_max_len = dns_max_len.max(ev.len);
+                dns_max_entropy = dns_max_entropy.max(ev.entropy);
+                if ev.txt {
+                    dns_txt += 1;
+                }
+                if ev.len >= 30 {
+                    dns_long += 1;
+                }
+            }
             dev_views.push(DevView {
                 ip: dev.ip,
                 name,
@@ -1810,11 +1860,11 @@ impl Analyzer {
                 bytes_down: dev.bytes_down,
                 anomaly: dev.anomaly_score,
                 anomaly_peak: dev.anomaly_peak,
-                dns_queries: dev.dns_queries,
-                dns_max_entropy: dev.dns_max_entropy,
-                dns_max_len: dev.dns_max_len,
-                dns_txt: dev.dns_txt_queries,
-                dns_long: dev.dns_long_queries,
+                dns_queries,
+                dns_max_entropy,
+                dns_max_len,
+                dns_txt,
+                dns_long,
                 open_ports: dev.open_ports.iter().copied().collect(),
                 is_gateway: dev.is_gateway,
                 mac_conflict: dev.mac_conflict.clone(),
@@ -1918,6 +1968,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: 1,
+                    resolved_at: None,
                 });
             }
 
@@ -1957,6 +2008,7 @@ impl Analyzer {
                         first_seen: now,
                         last_seen: now,
                         hits: 1,
+                        resolved_at: None,
                     });
                 }
             }
@@ -2071,6 +2123,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: 1,
+                    resolved_at: None,
                 });
             }
 
@@ -2099,6 +2152,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: *count,
+                    resolved_at: None,
                 });
             }
 
@@ -2128,6 +2182,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: probes as u32,
+                    resolved_at: None,
                 });
             }
 
@@ -2188,6 +2243,7 @@ impl Analyzer {
                         first_seen: now,
                         last_seen: now,
                         hits: 1,
+                        resolved_at: None,
                     });
                 }
             }
@@ -2206,7 +2262,7 @@ impl Analyzer {
                     device_ip: Some(dv.ip),
                     device_name: dv.name.clone(),
                     detail: format!(
-                        "{} DNS queries observed; longest name {} chars (entropy {:.1}), {} TXT lookups.",
+                        "{} DNS queries in the last 2 minutes; longest name {} chars (entropy {:.1}), {} TXT lookups.",
                         dv.dns_queries, dv.dns_max_len, dv.dns_max_entropy, dv.dns_txt
                     ),
                     meaning: "Long random-looking subdomains in DNS can hide a command-and-control tunnel."
@@ -2218,6 +2274,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: dv.dns_queries.min(u32::MAX as u64) as u32,
+                    resolved_at: None,
                 });
             }
 
@@ -2247,6 +2304,7 @@ impl Analyzer {
                     first_seen: now,
                     last_seen: now,
                     hits: 1,
+                    resolved_at: None,
                 });
             }
         }
@@ -2254,27 +2312,83 @@ impl Analyzer {
         drop(by_device);
         // Merge with existing findings, keeping a short grace period for resolved ones.
         let mut merged: HashMap<String, Finding> = HashMap::new();
+        let mut events_to_push: Vec<(
+            f64,
+            String,
+            String,
+            Severity,
+            Option<Ipv4Addr>,
+            Option<String>,
+        )> = Vec::new();
         for mut f in cand {
-            let (first_seen, hits, existed, severity_up) = match self.findings.get(&f.id) {
+            let (first_seen, hits, existed, prev_severity) = match self.findings.get(&f.id) {
                 Some(old) => (
                     old.first_seen,
                     old.hits.max(f.hits),
                     true,
-                    f.severity.rank() > old.severity.rank(),
+                    Some(old.severity),
                 ),
-                None => (now, f.hits, false, true),
+                None => (now, f.hits, false, None),
             };
             f.first_seen = first_seen;
             f.last_seen = now;
             f.hits = hits;
-            if !existed || severity_up {
-                self.push_event(now, &f.category, &f.title, f.severity);
+            f.resolved_at = None;
+            let severity_up = prev_severity
+                .map(|prev| f.severity.rank() > prev.rank())
+                .unwrap_or(false);
+            if !existed {
+                events_to_push.push((
+                    now,
+                    f.category.clone(),
+                    f.title.clone(),
+                    f.severity,
+                    f.device_ip,
+                    Some(f.id.clone()),
+                ));
+            } else if severity_up {
+                events_to_push.push((
+                    now,
+                    f.category.clone(),
+                    format!("{} escalated to {}", f.title, f.severity.label()),
+                    f.severity,
+                    f.device_ip,
+                    Some(f.id.clone()),
+                ));
             }
             merged.insert(f.id.clone(), f);
         }
+        let mut resolved_now: Vec<Finding> = Vec::new();
         for (id, old) in &self.findings {
-            if !merged.contains_key(id) && now - old.last_seen <= 45.0 {
-                merged.insert(id.clone(), old.clone());
+            if !merged.contains_key(id) {
+                if now - old.last_seen <= FINDING_GRACE_SECS {
+                    merged.insert(id.clone(), old.clone());
+                } else {
+                    let mut resolved = old.clone();
+                    resolved.resolved_at = Some(now);
+                    resolved_now.push(resolved);
+                }
+            }
+        }
+        for (t, kind, text, sev, ip, id) in events_to_push {
+            self.push_event_linked(t, &kind, &text, sev, ip, id.as_deref());
+        }
+        for resolved in resolved_now {
+            let id = resolved.id.clone();
+            let title = resolved.title.clone();
+            let ip = resolved.device_ip;
+            self.push_event_linked(
+                now,
+                "resolved",
+                &format!("Resolved: {title}"),
+                Severity::Low,
+                ip,
+                Some(&id),
+            );
+            self.resolved_findings.retain(|f| f.id != id);
+            self.resolved_findings.push_back(resolved);
+            while self.resolved_findings.len() > RESOLVED_CAP {
+                self.resolved_findings.pop_front();
             }
         }
         self.findings = merged;
@@ -2306,7 +2420,16 @@ impl Analyzer {
             if !list.is_empty() {
                 risk += 4.0;
             }
-            dev.risk = risk.clamp(0.0, 100.0);
+            let new_risk = risk.clamp(0.0, 100.0);
+            dev.risk_delta = new_risk - dev.risk;
+            dev.risk = new_risk;
+            if dev.last_risk_sample == 0.0 || now - dev.last_risk_sample >= RISK_SAMPLE_SECS {
+                dev.last_risk_sample = now;
+                dev.risk_history.push_back(new_risk);
+                while dev.risk_history.len() > RISK_HISTORY_CAP {
+                    dev.risk_history.pop_front();
+                }
+            }
         }
     }
 
@@ -2468,11 +2591,13 @@ impl Analyzer {
                 .clone()
                 .or_else(|| dev.vendor.clone())
                 .unwrap_or_else(|| host.ip.to_string());
-            self.push_event(
+            self.push_event_linked(
                 now,
                 "device",
                 &format!("Discovered {name} ({})", host.ip),
                 Severity::Info,
+                Some(host.ip),
+                None,
             );
         }
         let mut notes = report.notes.clone();
@@ -2537,7 +2662,6 @@ impl Analyzer {
         let mut class_bytes: HashMap<usize, u64> = HashMap::new();
         let mut class_flows: HashMap<usize, u64> = HashMap::new();
         let mut class_rate: HashMap<usize, f32> = HashMap::new();
-        let mut total_packets: u64 = 0;
         for f in self.flows.values() {
             let rate = f.rate_mbps(now);
             let active = f.last_ts >= now - 60.0;
@@ -2550,7 +2674,6 @@ impl Analyzer {
                         .insert(f.peer_ip);
                 }
             }
-            total_packets = total_packets.saturating_add(f.packets);
             *class_bytes.entry(f.class_id).or_insert(0) += f.bytes;
             *class_flows.entry(f.class_id).or_insert(0) += 1;
             if active {
@@ -2720,6 +2843,8 @@ impl Analyzer {
                     .unwrap_or(0),
                 risk: dev.risk,
                 risk_level,
+                risk_delta: dev.risk_delta,
+                risk_history: dev.risk_history.iter().copied().collect(),
                 anomaly: dev.anomaly_score,
                 anomaly_peak: dev.anomaly_peak,
                 finding_ids: dev.finding_ids.clone(),
@@ -2788,6 +2913,13 @@ impl Analyzer {
         let findings: Vec<Finding> = self.findings.values().cloned().collect();
         let recommendations = self.build_recommendations();
         let mut findings_sorted = findings;
+        let mut resolved_sorted: Vec<Finding> = self.resolved_findings.iter().cloned().collect();
+        resolved_sorted.sort_by(|a, b| {
+            b.resolved_at
+                .unwrap_or(b.last_seen)
+                .partial_cmp(&a.resolved_at.unwrap_or(a.last_seen))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         findings_sorted.sort_by(|a, b| {
             b.severity
                 .rank()
@@ -2822,10 +2954,7 @@ impl Analyzer {
             .filter(|f| f.severity.rank() >= 3)
             .count();
         let findings_total = findings_sorted.len();
-        let bytes_total: u64 = devices
-            .iter()
-            .map(|d| d.bytes_down.saturating_add(d.bytes_up))
-            .sum();
+        let bytes_total: u64 = self.bytes_seen;
         let stats = self.ml.stats();
         let ml = MlInfo {
             version: MlEngine::version().to_owned(),
@@ -2844,7 +2973,7 @@ impl Analyzer {
 
         let mut events: Vec<EventItem> = self.events.iter().cloned().collect();
         events.sort_by(|a, b| b.t.partial_cmp(&a.t).unwrap_or(std::cmp::Ordering::Equal));
-        events.truncate(40);
+        events.truncate(120);
 
         let age = (now - self.capture_started_wall).max(0.5);
         let capture_packets = self.packets_seen;
@@ -2905,6 +3034,7 @@ impl Analyzer {
             devices,
             flows,
             findings: findings_sorted,
+            resolved_findings: resolved_sorted,
             recommendations,
             traffic_history,
             class_totals,
@@ -2920,7 +3050,7 @@ impl Analyzer {
                 bytes_total,
                 down_mbps: down_now,
                 up_mbps: up_now,
-                packets: total_packets,
+                packets: self.packets_seen,
                 risk_critical,
                 risk_suspicious,
                 risk_watch,
@@ -3067,6 +3197,30 @@ mod tests {
         p
     }
 
+    fn dns_query(ts: f64, src: Ipv4Addr, dst: Ipv4Addr, name: &str, qtype: u16) -> Packet {
+        let mut p = Packet {
+            ts_ns: (ts * 1e9) as u64,
+            caplen: 110,
+            wirelen: 110,
+            payload_len: name.len() as u32,
+            src_port: 53000,
+            dst_port: 53,
+            eth_type: 0x0800,
+            ip_version: 4,
+            l4_proto: 17,
+            ttl: 64,
+            src_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x10],
+            dst_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            app_kind: ffi::NP_APP_DNS_QUERY,
+            dns_qtype: qtype,
+            app_data: name.to_owned(),
+            ..Default::default()
+        };
+        p.src_ip[..4].copy_from_slice(&src.octets());
+        p.dst_ip[..4].copy_from_slice(&dst.octets());
+        p
+    }
+
     #[test]
     fn own_scan_flows_are_tagged_and_not_flagged_as_port_scan() {
         let mut a = Analyzer::new(ctx(), true, 1);
@@ -3120,6 +3274,188 @@ mod tests {
             "active flow table grew past cap: {}",
             snap.totals.flows_active
         );
+    }
+
+    #[test]
+    fn totals_stay_monotonic_across_flow_eviction() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let mut early_packets = 0u64;
+        let mut early_bytes = 0u64;
+        for i in 0..(MAX_FLOWS as u32 + 500) {
+            let peer = Ipv4Addr::new(198, 51, 100, (i % 250) as u8);
+            let mut p = syn(now + i as f64 * 0.00001, local, peer, 443);
+            p.src_port = 1024 + (i % 60000) as u16;
+            a.on_packet(&p);
+            if i == 1200 {
+                let snap = a.snapshot();
+                early_packets = snap.totals.packets;
+                early_bytes = snap.totals.bytes_total;
+            }
+        }
+        let snap = a.snapshot();
+        assert!(
+            snap.totals.packets >= early_packets,
+            "packet total must not drop when flows evict"
+        );
+        assert!(
+            snap.totals.bytes_total >= early_bytes,
+            "byte total must not drop when flows evict"
+        );
+        assert_eq!(snap.totals.packets, snap.capture.packets);
+        assert_eq!(snap.totals.bytes_total, snap.capture.bytes);
+    }
+
+    #[test]
+    fn dns_finding_expires_with_window_and_archives_resolution() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let resolver = Ipv4Addr::new(192, 168, 1, 1);
+        let name = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9.tunnel.example";
+        for i in 0..12 {
+            let qtype = if i < 8 { 16 } else { 1 };
+            a.on_packet(&dns_query(
+                now + i as f64 * 0.1,
+                local,
+                resolver,
+                name,
+                qtype,
+            ));
+        }
+        // A later packet drives the next evaluation tick with all 12 queries present.
+        a.on_packet(&syn(now + 1.6, local, Ipv4Addr::new(198, 51, 100, 9), 4444));
+        let active = a.snapshot();
+        let dns = active
+            .findings
+            .iter()
+            .find(|f| f.id == format!("dns:{local}"))
+            .expect("windowed DNS pattern must raise a finding");
+        let first_seen = dns.first_seen;
+        assert!(active.resolved_findings.is_empty());
+        assert!(
+            active
+                .events
+                .iter()
+                .any(|e| e.kind == "dns" && e.finding_id.as_deref() == Some(dns.id.as_str())),
+            "new finding must emit a linked timeline event"
+        );
+        let dev = active
+            .devices
+            .iter()
+            .find(|d| d.ip == local)
+            .expect("local device");
+        assert!(dev.risk > 0.0);
+        assert!(dev.risk_delta > 0.0, "risk delta should show the new bump");
+        assert!(dev.risk_history.len() >= 1);
+
+        // Let the 2-minute DNS window and the 45-second finding grace expire.
+        let later = now + 200.0;
+        let mut keepalive = syn(later, local, Ipv4Addr::new(198, 51, 100, 7), 4444);
+        keepalive.ts_ns = (later * 1e9) as u64;
+        a.on_packet(&keepalive);
+        let after = a.snapshot();
+        assert!(
+            !after
+                .findings
+                .iter()
+                .any(|f| f.id == format!("dns:{local}")),
+            "stale DNS evidence must not keep the finding active"
+        );
+        let resolved = after
+            .resolved_findings
+            .iter()
+            .find(|f| f.id == format!("dns:{local}"))
+            .expect("resolved finding must be archived");
+        assert_eq!(resolved.first_seen, first_seen);
+        assert!(resolved.resolved_at.is_some());
+        assert!(
+            (resolved.duration(after.now) - (after.now - first_seen)).abs() < 1e-6,
+            "archived duration must span first observation to resolution"
+        );
+        assert!(after.events.iter().any(|e| {
+            e.kind == "resolved" && e.finding_id.as_deref() == Some(resolved.id.as_str())
+        }));
+        let dev_after = after
+            .devices
+            .iter()
+            .find(|d| d.ip == local)
+            .expect("local device");
+        assert!(
+            dev_after.risk_delta < 0.0,
+            "risk delta should show the drop"
+        );
+        assert!(!dev_after.risk_history.is_empty());
+        assert!(dev_after.risk_history.len() <= 60);
+        assert!(
+            (dev_after.risk_history.last().copied().unwrap_or(-1.0) - dev_after.risk).abs() < 1e-4,
+            "latest risk history sample must match current risk"
+        );
+        assert!(dev_after
+            .risk_history
+            .iter()
+            .all(|r| r.is_finite() && (0.0..=100.0).contains(r)));
+
+        // Further ticks after resolution must not duplicate the archive entry or event.
+        for step in 1..=3 {
+            let extra = later + step as f64 * 10.0;
+            let mut keepalive = syn(extra, local, Ipv4Addr::new(198, 51, 100, 7), 4444);
+            keepalive.ts_ns = (extra * 1e9) as u64;
+            a.on_packet(&keepalive);
+        }
+        let repeated = a.snapshot();
+        let id = format!("dns:{local}");
+        assert_eq!(
+            repeated
+                .resolved_findings
+                .iter()
+                .filter(|f| f.id == id)
+                .count(),
+            1,
+            "resolved finding must be archived exactly once"
+        );
+        assert_eq!(
+            repeated
+                .events
+                .iter()
+                .filter(|e| e.kind == "resolved" && e.finding_id.as_deref() == Some(id.as_str()))
+                .count(),
+            1,
+            "resolution event must be emitted exactly once"
+        );
+    }
+
+    #[test]
+    fn dns_window_boundary_keeps_120s_but_expires_at_121s() {
+        let base = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let resolver = Ipv4Addr::new(192, 168, 1, 1);
+        let name = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9.tunnel.example";
+        let active_at = |delta: f64| {
+            let mut a = Analyzer::new(ctx(), true, 7);
+            for i in 0..12 {
+                let qtype = if i < 8 { 16 } else { 1 };
+                a.on_packet(&dns_query(base, local, resolver, name, qtype));
+            }
+            a.on_packet(&syn(
+                base + delta,
+                local,
+                Ipv4Addr::new(198, 51, 100, 9),
+                4444,
+            ));
+            let snap = a.snapshot();
+            let id = format!("dns:{local}");
+            assert_eq!(
+                snap.resolved_findings.iter().filter(|f| f.id == id).count(),
+                0,
+                "fresh analyzer should have no archive at delta={delta}"
+            );
+            snap.findings.iter().any(|f| f.id == id)
+        };
+        assert!(active_at(119.0), "119s old DNS queries remain in window");
+        assert!(active_at(120.0), "120s boundary remains in window");
+        assert!(!active_at(121.0), "121s old DNS queries expire from window");
     }
 
     #[test]

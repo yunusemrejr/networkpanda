@@ -126,6 +126,12 @@ pub struct Device {
     /// 0..100 fused risk score.
     pub risk: f32,
     pub risk_level: RiskLevel,
+    /// Change in risk score since the previous evaluation.
+    #[serde(default)]
+    pub risk_delta: f32,
+    /// Per-5s risk score history, oldest -> newest (max 60 samples).
+    #[serde(default)]
+    pub risk_history: Vec<f32>,
     /// Latest streaming-anomaly score 0..1 and session peak.
     pub anomaly: f32,
     pub anomaly_peak: f32,
@@ -166,6 +172,8 @@ impl Default for Device {
             unique_peers: 0,
             risk: 0.0,
             risk_level: RiskLevel::Ok,
+            risk_delta: 0.0,
+            risk_history: Vec::new(),
             anomaly: 0.0,
             anomaly_peak: 0.0,
             finding_ids: Vec::new(),
@@ -272,6 +280,21 @@ pub struct Finding {
     pub first_seen: f64,
     pub last_seen: f64,
     pub hits: u32,
+    /// Unix time when the finding cleared; archived findings keep this set.
+    #[serde(default)]
+    pub resolved_at: Option<f64>,
+}
+
+impl Finding {
+    /// True while the condition is still being observed.
+    pub fn is_active(&self) -> bool {
+        self.resolved_at.is_none()
+    }
+
+    /// Seconds from first observation until resolution (or `now` while active).
+    pub fn duration(&self, now: f64) -> f64 {
+        (self.resolved_at.unwrap_or(now) - self.first_seen).max(0.0)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -373,9 +396,16 @@ pub struct MlInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct EventItem {
     pub t: f64,
+    /// "scan" | "device" | finding categories | "resolved"
     pub kind: String,
     pub text: String,
     pub severity: Severity,
+    /// Device this event belongs to, when known.
+    #[serde(default)]
+    pub device_ip: Option<Ipv4Addr>,
+    /// Finding id this event refers to, when known.
+    #[serde(default)]
+    pub finding_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -388,6 +418,9 @@ pub struct Snapshot {
     pub devices: Vec<Device>,
     pub flows: Vec<FlowView>,
     pub findings: Vec<Finding>,
+    /// Findings that cleared during this session (most recently resolved first).
+    #[serde(default)]
+    pub resolved_findings: Vec<Finding>,
     pub recommendations: Vec<Recommendation>,
     pub traffic_history: Vec<TrafficSample>,
     pub class_totals: Vec<ClassTotal>,

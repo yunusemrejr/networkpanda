@@ -452,16 +452,36 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         theme::sans(10.5),
         theme::FAINT,
     );
+    let (delta_txt, delta_col) = if d.risk_delta.abs() < 0.05 {
+        ("steady".to_owned(), theme::FAINT)
+    } else if d.risk_delta > 0.0 {
+        (format!("+{:.1}", d.risk_delta), theme::AMBER)
+    } else {
+        (format!("-{:.1}", d.risk_delta.abs()), theme::LIME)
+    };
+    let delta_font = theme::sans_md(10.5);
+    let delta_w = w::measure(&painter, &delta_txt, &delta_font);
+    painter.text(
+        Pos2::new(rx + risk_block_w - delta_w, top + 40.0),
+        Align2::LEFT_TOP,
+        delta_txt,
+        delta_font,
+        delta_col,
+    );
     w::usage_bar(
         &painter,
         Rect::from_min_size(Pos2::new(rx, top + 62.0), Vec2::new(risk_block_w, 3.0)),
         d.risk / 100.0,
         risk_col,
     );
+    if !d.risk_history.is_empty() {
+        let spark = Rect::from_min_size(Pos2::new(rx, top + 68.0), Vec2::new(risk_block_w, 13.0));
+        w::sparkline(&painter, spark, &d.risk_history, risk_col);
+    }
 
     // Summary chips
     let mut cx = left;
-    let chip_y = top + 84.0;
+    let chip_y = top + 94.0;
     let chips: [(String, egui::Color32); 5] = [
         (format!("↓ {}", w::mbps(d.down_mbps)), theme::CYAN),
         (format!("↑ {}", w::mbps(d.up_mbps)), theme::MAGENTA),
@@ -512,7 +532,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     // Active finding strip (if any)
-    let mut y = top + 106.0;
+    let mut y = top + 116.0;
     let has_finding = d.risk_level != RiskLevel::Ok
         && d.top_finding
             .as_deref()

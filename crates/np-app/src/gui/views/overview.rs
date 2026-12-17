@@ -497,12 +497,16 @@ fn draw_findings_section(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let content = section_header(
-        painter,
-        rect,
-        "Needs attention",
-        &format!("{} active", findings.len()),
-    );
+    let attention_meta = if snap.resolved_findings.is_empty() {
+        format!("{} active", findings.len())
+    } else {
+        format!(
+            "{} active · {} resolved",
+            findings.len(),
+            snap.resolved_findings.len()
+        )
+    };
+    let content = section_header(painter, rect, "Needs attention", &attention_meta);
     if content.height() < 25.0 {
         return;
     }
@@ -516,12 +520,20 @@ fn draw_findings_section(
             theme::sans_sb(12.5),
             theme::TEXT,
         );
+        let empty_line = if snap.resolved_findings.is_empty() {
+            "Devices look normal. Scan again to refresh discovery.".to_owned()
+        } else {
+            format!(
+                "{} resolved this session — review them in Timeline.",
+                snap.resolved_findings.len()
+            )
+        };
         painter.text(
             Pos2::new(c.x, c.y + 20.0),
             Align2::CENTER_CENTER,
             w::fit_text(
                 painter,
-                "Devices look normal. Scan again to refresh discovery.",
+                &empty_line,
                 &theme::sans(11.0),
                 content.width() - 10.0,
             ),
@@ -686,7 +698,8 @@ fn draw_actions_section(
             theme::TEXT,
         );
         if row_h >= 42.0 {
-            let lines = w::wrap_two_lines(painter, &rec.body, &theme::sans(11.0), row.width() - 8.0);
+            let lines =
+                w::wrap_two_lines(painter, &rec.body, &theme::sans(11.0), row.width() - 8.0);
             let max_lines = if row_h >= 56.0 { 2 } else { 1 };
             for (li, line) in lines.iter().take(max_lines).enumerate() {
                 painter.text(
