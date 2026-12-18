@@ -1167,30 +1167,52 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             );
             y += 20.0;
         }
-        for note in snap.scan.notes.iter().take(4) {
-            if y + 16.0 > bottom {
+        let mut hidden_notes = 0usize;
+        for (idx, note) in snap.scan.notes.iter().enumerate() {
+            if idx >= 4 || y + 12.0 > bottom {
+                hidden_notes = snap.scan.notes.len().saturating_sub(idx);
                 break;
             }
             status_dot(
                 painter,
-                Pos2::new(cols[2] + 4.0, y + 7.0),
+                Pos2::new(cols[2] + 4.0, y + 6.0),
                 theme::SKY,
                 false,
             );
             let note_lines = w::wrap_two_lines(painter, note, &theme::sans(11.0), col_w - 18.0);
-            for (li, line) in note_lines.iter().take(2).enumerate() {
-                if y + li as f32 * 14.0 + 12.0 > bottom {
+            let max_lines = if y + 27.0 <= bottom { 2 } else { 1 };
+            let mut drawn = 0usize;
+            for line in note_lines.iter().take(max_lines) {
+                if y + 12.0 > bottom {
                     break;
                 }
                 painter.text(
-                    Pos2::new(cols[2] + 15.0, y + li as f32 * 14.0),
+                    Pos2::new(cols[2] + 15.0, y),
                     Align2::LEFT_TOP,
                     line,
                     theme::sans(11.0),
                     theme::DIM,
                 );
+                y += 13.0;
+                drawn += 1;
             }
-            y += 5.0 + 15.0 * note_lines.len().min(2) as f32;
+            if drawn == 0 {
+                hidden_notes = snap.scan.notes.len().saturating_sub(idx);
+                break;
+            }
+            if drawn < note_lines.len() || note_lines.len() > 1 && drawn == 1 {
+                // Note continued past available rows; count remaining notes as hidden.
+            }
+            y += 3.0;
+        }
+        if hidden_notes > 0 && y + 12.0 <= bottom {
+            painter.text(
+                Pos2::new(cols[2] + 15.0, y),
+                Align2::LEFT_TOP,
+                format!("+{hidden_notes} more in Discovery"),
+                theme::sans(11.0),
+                theme::FAINT,
+            );
         }
     }
 

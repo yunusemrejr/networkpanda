@@ -645,21 +645,19 @@ fn draw_findings_section(
             .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip))
             .map(|d| state.device_label(d))
             .unwrap_or_else(|| f.device_name.clone());
-        let detail = if dev_name.is_empty() {
+        let detail = if dev_name.is_empty() || f.detail.starts_with(&dev_name) {
             f.detail.clone()
         } else {
             format!("{} · {}", dev_name, f.detail)
         };
-        let lines = w::wrap_two_lines(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
-        for (li, line) in lines.iter().take(1).enumerate() {
-            painter.text(
-                Pos2::new(row.left() + 2.0, detail_top + li as f32 * 15.0),
-                Align2::LEFT_CENTER,
-                line,
-                theme::sans(11.0),
-                theme::DIM,
-            );
-        }
+        let detail_line = w::fit_text(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
+        painter.text(
+            Pos2::new(row.left() + 2.0, detail_top),
+            Align2::LEFT_CENTER,
+            detail_line,
+            theme::sans(11.0),
+            theme::DIM,
+        );
         if idx + 1 < n {
             painter.line_segment(
                 [
