@@ -568,7 +568,7 @@ fn draw_map(
     if let Some(d) = detail_device {
         let name = state.device_label(d);
         let txt = format!(
-            "{} · {} · {} · ↓ {} ↑ {} Mbps · {}",
+            "{} · {} · {} · {}",
             name,
             d.ip,
             if d.device_type.is_empty() {
@@ -576,8 +576,6 @@ fn draw_map(
             } else {
                 &d.device_type
             },
-            w::mbps(d.down_mbps),
-            w::mbps(d.up_mbps),
             d.risk_level.label()
         );
         let font = theme::sans_md(10.5);
@@ -1179,14 +1177,20 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 theme::SKY,
                 false,
             );
-            painter.text(
-                Pos2::new(cols[2] + 15.0, y),
-                Align2::LEFT_TOP,
-                w::fit_text(painter, note, &theme::sans(11.0), col_w - 16.0),
-                theme::sans(11.0),
-                theme::DIM,
-            );
-            y += 20.0;
+            let note_lines = w::wrap_two_lines(painter, note, &theme::sans(11.0), col_w - 18.0);
+            for (li, line) in note_lines.iter().take(2).enumerate() {
+                if y + li as f32 * 14.0 + 12.0 > bottom {
+                    break;
+                }
+                painter.text(
+                    Pos2::new(cols[2] + 15.0, y + li as f32 * 14.0),
+                    Align2::LEFT_TOP,
+                    line,
+                    theme::sans(11.0),
+                    theme::DIM,
+                );
+            }
+            y += 5.0 + 15.0 * note_lines.len().min(2) as f32;
         }
     }
 

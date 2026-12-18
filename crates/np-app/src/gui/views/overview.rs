@@ -532,7 +532,14 @@ fn draw_findings_section(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let mut meta_parts = vec![format!("{} active", findings.len())];
+    let avail = (rect.height() - 27.0).max(0.0);
+    let capacity = ((avail / 64.0).floor() as usize).clamp(1, 5);
+    let planned = findings.len().min(capacity);
+    let mut meta_parts = vec![if planned < findings.len() {
+        format!("{planned} of {} active", findings.len())
+    } else {
+        format!("{} active", findings.len())
+    }];
     if muted_total > 0 {
         meta_parts.push(format!("{muted_total} muted"));
     }
@@ -578,10 +585,10 @@ fn draw_findings_section(
     if content.height() < 56.0 {
         return;
     }
-    let row_h = 84.0_f32.min(content.height()).max(56.0);
-    let n = ((content.height() / row_h).floor() as usize)
-        .clamp(1, 5)
-        .min(findings.len());
+    let n = findings.len().min(capacity).min(
+        ((content.height() / 56.0).floor() as usize).max(1),
+    );
+    let row_h = (content.height() / n as f32).clamp(56.0, 84.0);
     for (idx, f) in findings.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
@@ -603,7 +610,7 @@ fn draw_findings_section(
         let age_font = theme::sans(10.5);
         let aw = w::measure(painter, &age_txt, &age_font);
         painter.text(
-            Pos2::new(row.right() - 4.0, row.top() + 15.0),
+            Pos2::new(row.right() - 4.0, row.top() + 12.0),
             Align2::RIGHT_CENTER,
             &age_txt,
             age_font,
@@ -613,7 +620,7 @@ fn draw_findings_section(
         let sev_font = theme::sans_md(10.5);
         let sw = w::measure(painter, sev_txt, &sev_font);
         painter.text(
-            Pos2::new(row.left() + 2.0, row.top() + 15.0),
+            Pos2::new(row.left() + 2.0, row.top() + 12.0),
             Align2::LEFT_CENTER,
             sev_txt,
             sev_font,
@@ -625,14 +632,14 @@ fn draw_findings_section(
         let title_lines: Vec<String> = title_lines.into_iter().take(2).collect();
         for (li, line) in title_lines.iter().enumerate() {
             painter.text(
-                Pos2::new(tail_x, row.top() + 13.0 + li as f32 * 15.0),
+                Pos2::new(tail_x, row.top() + 12.0 + li as f32 * 14.0),
                 Align2::LEFT_CENTER,
                 line,
                 theme::sans_sb(12.0),
                 theme::TEXT,
             );
         }
-        let detail_top = row.top() + 44.0;
+        let detail_top = row.top() + 41.0;
         let dev_name = f
             .device_ip
             .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip))
@@ -644,7 +651,7 @@ fn draw_findings_section(
             format!("{} · {}", dev_name, f.detail)
         };
         let lines = w::wrap_two_lines(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
-        for (li, line) in lines.iter().take(2).enumerate() {
+        for (li, line) in lines.iter().take(1).enumerate() {
             painter.text(
                 Pos2::new(row.left() + 2.0, detail_top + li as f32 * 15.0),
                 Align2::LEFT_CENTER,
@@ -682,11 +689,13 @@ fn draw_actions_section(
     if rect.height() < 60.0 {
         return;
     }
+    let action_cap = (((rect.height() - 36.0) / 30.0).floor() as usize).clamp(1, 4);
+    let action_planned = snap.recommendations.len().min(action_cap);
     let content = section_header(
         painter,
         rect,
         "Next steps",
-        &format!("{} actions", snap.recommendations.len()),
+        &format!("{} actions", action_planned),
     );
     if content.height() < 24.0 {
         return;
@@ -701,8 +710,10 @@ fn draw_actions_section(
         );
         return;
     }
-    let n = snap.recommendations.len().min(4);
-    let row_h = (content.height() / n as f32).clamp(32.0, 62.0);
+    let n = snap.recommendations.len().min(4).min(
+        ((content.height() / 30.0).floor() as usize).max(1),
+    );
+    let row_h = (content.height() / n as f32).clamp(30.0, 62.0);
     for (idx, rec) in snap.recommendations.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
