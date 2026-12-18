@@ -1143,73 +1143,33 @@ fn draw_sidebar(
         Pos2::new(left + 12.0, rect.bottom() - 16.0 - btn_h),
         Vec2::new(rect.width() - 24.0, btn_h),
     );
-    let scan_block_top = btn.top() - 70.0;
-    let sep_y = scan_block_top - 14.0;
+    let sep_y = btn.top() - 24.0;
 
-    // Scan summary above the button.
+    // Only surface transient scan state here; results live in the header.
     let elapsed = if snap.scan.running {
         (snap.now - snap.scan.started_unix).max(0.0)
     } else {
         0.0
     };
-    let (scan_line, scan_col) = if snap.scan.running {
-        (format!("Scanning · {:.0}s", elapsed), theme::CYAN)
+    let transient = if snap.scan.running {
+        Some((format!("Scanning · {:.0}s", elapsed), theme::CYAN))
     } else if let Some(err) = snap.scan.last_error.as_deref() {
-        (
+        Some((
             w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 30.0),
             theme::AMBER,
-        )
-    } else if snap.scan.state == "done" {
-        (
-            format!(
-                "Scan · {} hosts · {:.1}s",
-                snap.scan.hosts_found,
-                snap.scan.duration_ms as f64 / 1000.0
-            ),
-            theme::DIM,
-        )
+        ))
     } else {
-        ("No scan yet — press S".to_owned(), theme::FAINT)
+        None
     };
-    painter.text(
-        Pos2::new(left + 14.0, scan_block_top + 4.0),
-        Align2::LEFT_CENTER,
-        w::fit_text(
-            &painter,
-            &scan_line,
-            &theme::sans_md(11.0),
-            rect.width() - 28.0,
-        ),
-        theme::sans_md(11.0),
-        scan_col,
-    );
-    let subnet_line = if snap.scan.running {
-        snap.scan
-            .subnets
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "local subnets".to_owned())
-    } else if snap.scan.state == "done" {
-        snap.scan
-            .subnets
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "—".to_owned())
-    } else {
-        network_scope(snap)
-    };
-    painter.text(
-        Pos2::new(left + 14.0, scan_block_top + 22.0),
-        Align2::LEFT_CENTER,
-        w::fit_text(
-            &painter,
-            &subnet_line,
-            &theme::sans(10.5),
-            rect.width() - 28.0,
-        ),
-        theme::sans(10.5),
-        theme::FAINT,
-    );
+    if let Some((line, col)) = transient {
+        painter.text(
+            Pos2::new(left + 14.0, sep_y - 12.0),
+            Align2::LEFT_CENTER,
+            w::fit_text(&painter, &line, &theme::sans_md(11.0), rect.width() - 28.0),
+            theme::sans_md(11.0),
+            col,
+        );
+    }
 
     // Hairline + capture state block.
     painter.line_segment(

@@ -134,25 +134,6 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         w::human_bytes(shown_bytes),
         w::compact_count(shown_pkts)
     );
-    // Show the summary on the band's first row.
-    let summary_font = theme::sans(11.0);
-    let fitted_summary = w::fit_text(
-        &painter,
-        &header_right,
-        &summary_font,
-        area.width() - search_w - 24.0,
-    );
-    let summary_w = w::measure(&painter, &fitted_summary, &summary_font);
-    if area.right() - summary_w > search_rect.right() + 12.0 {
-        painter.text(
-            Pos2::new(area.right(), area.top() + 7.0),
-            Align2::RIGHT_TOP,
-            fitted_summary,
-            summary_font,
-            theme::FAINT,
-        );
-    }
-
     let band_h = 33.0 + chips_h + 4.0 + 27.0 + 10.0;
     let body_rect = Rect::from_min_max(Pos2::new(area.left(), area.top() + band_h), area.max);
     if body_rect.height() < 80.0 {

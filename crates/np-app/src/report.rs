@@ -205,7 +205,7 @@ pub fn report_html(snap: &Snapshot, profile: &Profile) -> String {
 header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;border-bottom:1px solid var(--border);padding-bottom:20px;margin-bottom:24px}
 h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px}h2{font-size:16px;margin:32px 0 12px;letter-spacing:.01em}
 h3{font-size:14px;margin:0 0 6px}.muted{color:var(--dim)}.faint{color:var(--faint)}.mono{font-variant-numeric:tabular-nums}
-.eyebrow{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.12em;margin-bottom:6px}
+.report-meta{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.12em;margin-bottom:6px}
 .verdict{font-size:26px;font-weight:700;letter-spacing:-.02em}.verdict.critical{color:var(--red)}.verdict.warn{color:var(--amber)}.verdict.watch{color:var(--lime)}.verdict.ok{color:var(--ok)}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 8px}
 .card{background:var(--panel);border:1px solid var(--border);padding:14px 16px}.card .k{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.08em}.card .v{font-size:24px;font-weight:700;margin-top:4px}.card .s{font-size:12px;color:var(--dim);margin-top:4px}
@@ -213,7 +213,7 @@ h3{font-size:14px;margin:0 0 6px}.muted{color:var(--dim)}.faint{color:var(--fain
 .finding.crit{border-left-color:var(--red)}.finding.high{border-left-color:var(--high)}.finding.med{border-left-color:var(--amber)}.finding.low{border-left-color:#6fc7b8}.finding.info{border-left-color:var(--watch)}
 .badge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border:1px solid var(--border);margin-right:8px}
 .badge.crit{color:var(--red);border-color:rgba(255,92,122,.5)}.badge.high{color:var(--high);border-color:rgba(255,122,92,.5)}.badge.med{color:var(--amber);border-color:rgba(242,193,78,.5)}.badge.low{color:#6fc7b8;border-color:rgba(111,199,184,.5)}.badge.info{color:var(--watch);border-color:rgba(140,184,232,.5)}
-.label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);border-left:2px solid var(--lime);padding:8px 12px;margin-top:4px}
+.label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);padding:8px 12px;margin-top:4px}
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);font-size:12.5px}
 th{text-align:left;color:var(--faint);font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;padding:9px 10px;border-bottom:1px solid var(--border);background:var(--panel2)}
 td{padding:8px 10px;border-bottom:1px solid rgba(58,42,62,.65);vertical-align:top}tr:last-child td{border-bottom:none}
@@ -225,7 +225,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
 "#,
     );
     out.push_str(
-        "<header><div><div class=\"eyebrow\">networkpanda · local network intelligence</div>",
+        "<header><div><div class=\"report-meta\">networkpanda · local network intelligence</div>",
     );
     out.push_str("<h1>Incident report</h1>");
     let mode = if snap.simulated || snap.capture.mode == "demo" {
@@ -250,7 +250,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
         escape_html(&utc_datetime(snap.now))
     ));
     out.push_str("</div><div style=\"text-align:right\">");
-    out.push_str("<div class=\"eyebrow\">Verdict</div>");
+    out.push_str("<div class=\"report-meta\">Verdict</div>");
     out.push_str(&format!(
         "<div class=\"verdict {}\">{}</div><div class=\"faint\">{}</div></div></header>",
         verdict_cls,

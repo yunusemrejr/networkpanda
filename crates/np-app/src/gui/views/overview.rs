@@ -536,9 +536,6 @@ fn draw_findings_section(
     if muted_total > 0 {
         meta_parts.push(format!("{muted_total} muted"));
     }
-    if !snap.resolved_findings.is_empty() {
-        meta_parts.push(format!("{} resolved", snap.resolved_findings.len()));
-    }
     let attention_meta = meta_parts.join(" · ");
     let content = section_header(painter, rect, "Needs attention", &attention_meta);
     if content.height() < 25.0 {
@@ -578,7 +575,10 @@ fn draw_findings_section(
         );
         return;
     }
-    let row_h = 72.0_f32.min((content.height() / findings.len().min(5) as f32).max(56.0));
+    if content.height() < 56.0 {
+        return;
+    }
+    let row_h = 84.0_f32.min(content.height()).max(56.0);
     let n = ((content.height() / row_h).floor() as usize)
         .clamp(1, 5)
         .min(findings.len());
@@ -621,13 +621,18 @@ fn draw_findings_section(
         );
         let tail_x = row.left() + 2.0 + sw + 10.0;
         let tail_max = (row.right() - 4.0 - aw - 8.0 - tail_x).max(20.0);
-        painter.text(
-            Pos2::new(tail_x, row.top() + 15.0),
-            Align2::LEFT_CENTER,
-            w::fit_text(painter, &f.title, &theme::sans_sb(12.0), tail_max),
-            theme::sans_sb(12.0),
-            theme::TEXT,
-        );
+        let title_lines = w::wrap_two_lines(painter, &f.title, &theme::sans_sb(12.0), tail_max);
+        let title_lines: Vec<String> = title_lines.into_iter().take(2).collect();
+        for (li, line) in title_lines.iter().enumerate() {
+            painter.text(
+                Pos2::new(tail_x, row.top() + 13.0 + li as f32 * 15.0),
+                Align2::LEFT_CENTER,
+                line,
+                theme::sans_sb(12.0),
+                theme::TEXT,
+            );
+        }
+        let detail_top = row.top() + 44.0;
         let dev_name = f
             .device_ip
             .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip))
@@ -639,9 +644,9 @@ fn draw_findings_section(
             format!("{} · {}", dev_name, f.detail)
         };
         let lines = w::wrap_two_lines(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
-        for (li, line) in lines.iter().enumerate() {
+        for (li, line) in lines.iter().take(2).enumerate() {
             painter.text(
-                Pos2::new(row.left() + 2.0, row.top() + 35.0 + li as f32 * 15.0),
+                Pos2::new(row.left() + 2.0, detail_top + li as f32 * 15.0),
                 Align2::LEFT_CENTER,
                 line,
                 theme::sans(11.0),

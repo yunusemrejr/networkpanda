@@ -574,15 +574,17 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     if let Some(f) = finding {
         let state_txt = if let Some(resolved_at) = f.resolved_at {
             format!(
-                "Resolved after {} · {} hits",
+                "Resolved after {} · {} {}",
                 duration_label(f.duration(resolved_at)),
-                f.hits
+                f.hits,
+                if f.hits == 1 { "hit" } else { "hits" }
             )
         } else {
             format!(
-                "Active {} · {} hits",
+                "Active {} · {} {}",
                 duration_label(f.duration(snap.now)),
-                f.hits
+                f.hits,
+                if f.hits == 1 { "hit" } else { "hits" }
             )
         };
         meta.push_str(" · ");
