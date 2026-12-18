@@ -261,6 +261,10 @@ impl Backend for EngineBackend {
         }
     }
 
+    fn request_scan_cancel(&self) {
+        self.scan_stop.store(true, Ordering::SeqCst);
+    }
+
     fn request_scan(&self) {
         if self.scan_busy.swap(true, Ordering::SeqCst) {
             return;

@@ -57,11 +57,7 @@ type RawPacketCb = extern "C" fn(*const NpPacket, *mut c_void) -> c_int;
 extern "C" {
     fn np_capture_stream_fd(fd: c_int, cb: RawPacketCb, user: *mut c_void) -> i64;
     fn np_capture_file(path: *const c_char, cb: RawPacketCb, user: *mut c_void) -> i64;
-    fn np_capture_live_afpacket(
-        iface: *const c_char,
-        cb: RawPacketCb,
-        user: *mut c_void,
-    ) -> i64;
+    fn np_capture_live_afpacket(iface: *const c_char, cb: RawPacketCb, user: *mut c_void) -> i64;
     fn np_capture_check_linktype(linktype: u32) -> c_int;
 }
 
@@ -174,7 +170,9 @@ impl Packet {
     }
 
     pub fn wire_bytes(&self) -> u64 {
-        self.wirelen.max(self.caplen).max(if self.wirelen == 0 { 60 } else { 0 }) as u64
+        self.wirelen
+            .max(self.caplen)
+            .max(if self.wirelen == 0 { 60 } else { 0 }) as u64
     }
 }
 
@@ -216,10 +214,7 @@ fn run_with_callback<F: FnMut(Packet) -> bool>(
     }
 }
 
-pub fn capture_file<F: FnMut(Packet) -> bool>(
-    path: &Path,
-    on_packet: F,
-) -> Result<i64, c_int> {
+pub fn capture_file<F: FnMut(Packet) -> bool>(path: &Path, on_packet: F) -> Result<i64, c_int> {
     let cpath = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| -2)?;
     run_with_callback(
         |cb, user| unsafe { np_capture_file(cpath.as_ptr(), cb, user) },
@@ -227,10 +222,7 @@ pub fn capture_file<F: FnMut(Packet) -> bool>(
     )
 }
 
-pub fn capture_stream_fd<F: FnMut(Packet) -> bool>(
-    fd: RawFd,
-    on_packet: F,
-) -> Result<i64, c_int> {
+pub fn capture_stream_fd<F: FnMut(Packet) -> bool>(fd: RawFd, on_packet: F) -> Result<i64, c_int> {
     run_with_callback(
         |cb, user| unsafe { np_capture_stream_fd(fd, cb, user) },
         on_packet,
@@ -402,23 +394,10 @@ enum AnomalyRaw {}
 extern "C" {
     fn np_ml_new(seed: u32) -> *mut MlEngineRaw;
     fn np_ml_free(e: *mut MlEngineRaw);
-    fn np_ml_classify_flow(
-        e: *mut MlEngineRaw,
-        f: *const FlowFeatures,
-        probs: *mut f32,
-    ) -> c_int;
-    fn np_ml_observe_flow(
-        e: *mut MlEngineRaw,
-        f: *const FlowFeatures,
-        label: c_int,
-        weight: f32,
-    );
+    fn np_ml_classify_flow(e: *mut MlEngineRaw, f: *const FlowFeatures, probs: *mut f32) -> c_int;
+    fn np_ml_observe_flow(e: *mut MlEngineRaw, f: *const FlowFeatures, label: c_int, weight: f32);
     fn np_ml_weak_flow_label(f: *const FlowFeatures, conf: *mut f32) -> c_int;
-    fn np_ml_classify_device(
-        e: *mut MlEngineRaw,
-        obs: *const DeviceObs,
-        probs: *mut f32,
-    ) -> c_int;
+    fn np_ml_classify_device(e: *mut MlEngineRaw, obs: *const DeviceObs, probs: *mut f32) -> c_int;
     fn np_ml_flow_class_name(cls: c_int) -> *const c_char;
     fn np_ml_device_class_name(cls: c_int) -> *const c_char;
     fn np_ml_version() -> *const c_char;
@@ -454,7 +433,10 @@ impl MlEngine {
         }
     }
 
-    pub fn classify_flow(&mut self, features: &FlowFeatures) -> (usize, [f32; NP_FLOW_CLASS_COUNT]) {
+    pub fn classify_flow(
+        &mut self,
+        features: &FlowFeatures,
+    ) -> (usize, [f32; NP_FLOW_CLASS_COUNT]) {
         let mut probs = [0.0f32; NP_FLOW_CLASS_COUNT];
         let cls = unsafe { np_ml_classify_flow(self.raw, features, probs.as_mut_ptr()) };
         let idx = if cls < 0 || cls as usize >= NP_FLOW_CLASS_COUNT {

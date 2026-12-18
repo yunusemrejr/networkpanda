@@ -1,17 +1,20 @@
 //! Application shell: backend abstraction, window loop, application bar,
 //! view heading, error banner and view dispatch.
 
+pub mod palette;
 pub mod theme;
 pub mod views;
 pub mod widgets;
 
 use crate::gui::widgets as w;
+use crate::profile::Profile;
+use crate::report;
 use eframe::egui;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2, ViewportCommand,
+    Align2, Color32, CornerRadius, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2, ViewportCommand,
 };
-use np_core::model::{RiskLevel, Snapshot};
+use np_core::model::{Device, RiskLevel, Severity, Snapshot};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +25,7 @@ use std::time::{Duration, Instant};
 pub trait Backend: Send + 'static {
     fn snapshot(&self) -> Snapshot;
     fn request_scan(&self);
+    fn request_scan_cancel(&self) {}
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +38,83 @@ pub struct GuiOptions {
     pub screenshot_delay_ms: u64,
     pub initial_device: Option<Ipv4Addr>,
     pub initial_query: Option<String>,
+    /// Shown in a dismissible banner, e.g. after live capture fell back to demo.
+    pub startup_notice: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TrafficSort {
+    #[default]
+    Rate,
+    Traffic,
+    Packets,
+    Age,
+    Device,
+    Class,
+}
+
+impl TrafficSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            TrafficSort::Rate => "Rate",
+            TrafficSort::Traffic => "Traffic",
+            TrafficSort::Packets => "Packets",
+            TrafficSort::Age => "Age",
+            TrafficSort::Device => "Device",
+            TrafficSort::Class => "Class",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TrafficScope {
+    #[default]
+    All,
+    Active,
+    Outbound,
+    Inbound,
+    Lan,
+}
+
+impl TrafficScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            TrafficScope::All => "All traffic",
+            TrafficScope::Active => "Active now",
+            TrafficScope::Outbound => "Outbound",
+            TrafficScope::Inbound => "Inbound",
+            TrafficScope::Lan => "LAN",
+        }
+    }
+    pub fn matches(self, f: &np_core::model::FlowView, now: f64) -> bool {
+        match self {
+            TrafficScope::All => true,
+            TrafficScope::Active => f.last_seen >= now - 60.0,
+            TrafficScope::Outbound => f.direction == "outbound" || f.direction == "local",
+            TrafficScope::Inbound => f.direction == "inbound",
+            TrafficScope::Lan => f.direction == "lan",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DeviceSort {
+    #[default]
+    Risk,
+    Traffic,
+    Name,
+    Ip,
+}
+
+impl DeviceSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            DeviceSort::Risk => "Risk",
+            DeviceSort::Traffic => "Traffic",
+            DeviceSort::Name => "Name",
+            DeviceSort::Ip => "IP",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,14 +187,35 @@ pub struct UiState {
     pub selected_device: Option<Ipv4Addr>,
     pub device_search: String,
     pub device_filter: Option<RiskLevel>,
+    pub device_sort: DeviceSort,
     pub traffic_search: String,
     pub traffic_class: Option<String>,
+    pub traffic_sort: TrafficSort,
+    pub traffic_sort_desc: bool,
+    pub traffic_scope: TrafficScope,
+    pub selected_flow: Option<u64>,
     pub focus_device_search: bool,
     pub focus_traffic_search: bool,
     pub error_dismissed: bool,
+    pub notice_dismissed: bool,
+    pub startup_notice: Option<String>,
     pub selected_finding: Option<String>,
     pub selected_event: Option<String>,
     pub timeline_lens: TimelineLens,
+    pub threat_search: String,
+    pub threat_severity: Option<Severity>,
+    pub show_muted_findings: bool,
+    pub focus_threat_search: bool,
+    pub profile: Profile,
+    pub rename_device: Option<(Ipv4Addr, String)>,
+    pub rename_focus: bool,
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_index: usize,
+    pub palette_focus: bool,
+    pub help_open: bool,
+    pub paused: bool,
+    pub toast: Option<(String, Instant)>,
 }
 
 impl Default for View {
@@ -129,6 +231,68 @@ impl UiState {
         self.view = View::Devices;
         self.device_search.clear();
         self.device_filter = None;
+    }
+
+    pub fn inspect_flow(&mut self, id: u64) {
+        self.selected_flow = Some(id);
+        self.view = View::Traffic;
+        self.traffic_search.clear();
+        self.traffic_class = None;
+        self.traffic_scope = TrafficScope::All;
+    }
+
+    pub fn open_finding(&mut self, id: String, muted: bool) {
+        self.selected_finding = Some(id);
+        self.view = View::Threats;
+        self.threat_search.clear();
+        self.threat_severity = None;
+        self.show_muted_findings = muted;
+    }
+
+    pub fn device_label(&self, d: &Device) -> String {
+        self.profile.device_name(d)
+    }
+
+    pub fn finding_muted(&self, id: &str) -> bool {
+        self.profile.is_finding_muted(id)
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn copy_text(&mut self, ctx: &egui::Context, label: &str, text: String) {
+        ctx.copy_text(text);
+        self.toast(format!("{label} copied to clipboard"));
+    }
+
+    pub fn copy_report(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let md = report::report_markdown(snap, &self.profile);
+        self.copy_text(ctx, "Incident brief", md);
+    }
+
+    pub fn export_report(&mut self, snap: &Snapshot) {
+        match report::export_html(snap, &self.profile) {
+            Ok(path) => self.toast(format!("Report saved · {}", path.display())),
+            Err(e) => self.toast(format!("Report export failed · {e}")),
+        }
+    }
+
+    pub fn start_rename(&mut self, ip: Ipv4Addr, current: String) {
+        self.rename_device = Some((ip, current));
+        self.rename_focus = true;
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.device_search.clear();
+        self.traffic_search.clear();
+        self.threat_search.clear();
+        self.device_filter = None;
+        self.traffic_class = None;
+        self.traffic_scope = TrafficScope::All;
+        self.timeline_lens = TimelineLens::All;
+        self.threat_severity = None;
+        self.show_muted_findings = false;
     }
 }
 
@@ -161,10 +325,16 @@ impl App {
         failed: Arc<AtomicBool>,
     ) -> Self {
         let snap = backend.snapshot();
+        let profile = Profile::load();
         let mut state = UiState {
             view: View::from_index(options.start_view.unwrap_or(0)),
+            startup_notice: options.startup_notice.clone(),
+            profile,
             ..Default::default()
         };
+        if let Some(err) = state.profile.load_error.clone() {
+            state.toast(err);
+        }
         if let Some(q) = options.initial_query.clone() {
             state.device_search = q.clone();
             state.traffic_search = q;
@@ -221,26 +391,111 @@ impl App {
         }
         if let Some(id) = &self.state.selected_finding {
             if !self.snap.findings.iter().any(|f| &f.id == id) {
-                self.state.selected_finding = None;
+                let resolved = self.snap.resolved_findings.iter().any(|f| &f.id == id);
+                if !resolved {
+                    self.state.selected_finding = None;
+                }
+            }
+        }
+        if let Some(id) = self.state.selected_flow {
+            if !self.snap.flows.iter().any(|f| f.id == id) {
+                self.state.selected_flow = None;
             }
         }
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        // Command palette toggle works even while a text field has focus.
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
+            self.state.palette_open = !self.state.palette_open;
+            if self.state.palette_open {
+                self.state.palette_query.clear();
+                self.state.palette_index = 0;
+                self.state.palette_focus = true;
+                self.state.help_open = false;
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("np-palette-input")));
+            } else {
+                ctx.memory_mut(|m| m.stop_text_input());
+            }
+            return;
+        }
+
+        // Rename dialog owns Enter/Escape while open.
+        if self.state.rename_device.is_some() {
+            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+            let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+            if esc {
+                self.state.rename_device = None;
+                ctx.memory_mut(|m| m.stop_text_input());
+                return;
+            }
+            if enter {
+                if let Some((ip, name)) = self.state.rename_device.take() {
+                    if self.state.profile.set_device_name(ip, &name) {
+                        self.state.toast(format!("Saved name for {ip}"));
+                    }
+                }
+                ctx.memory_mut(|m| m.stop_text_input());
+                return;
+            }
+            return;
+        }
+
+        if self.state.palette_open {
+            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+            if esc {
+                self.state.palette_open = false;
+                ctx.memory_mut(|m| m.stop_text_input());
+                return;
+            }
+            let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
+            let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
+            let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            let hits = palette::build_hits(&self.snap, &self.state);
+            let count = hits.len();
+            if count == 0 {
+                self.state.palette_index = 0;
+            } else {
+                if down {
+                    self.state.palette_index = (self.state.palette_index + 1) % count;
+                }
+                if up {
+                    self.state.palette_index = (self.state.palette_index + count - 1) % count;
+                }
+                self.state.palette_index = self.state.palette_index.min(count - 1);
+                if enter {
+                    let action = hits[self.state.palette_index].action.clone();
+                    self.execute_action(action, ctx);
+                }
+            }
+            return;
+        }
+
+        if self.state.help_open {
+            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+            let q = ctx.input(|i| i.modifiers.shift && i.key_pressed(Key::Slash));
+            if esc || q || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                self.state.help_open = false;
+            }
+            return;
+        }
+
         let typing = ctx.memory(|m| m.focused().is_some());
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if esc {
             let has_filters = !self.state.device_search.is_empty()
                 || !self.state.traffic_search.is_empty()
+                || !self.state.threat_search.is_empty()
                 || self.state.device_filter.is_some()
                 || self.state.traffic_class.is_some()
+                || self.state.traffic_scope != TrafficScope::All
+                || self.state.threat_severity.is_some()
+                || self.state.show_muted_findings
                 || self.state.timeline_lens != TimelineLens::All;
-            if has_filters {
-                self.state.device_search.clear();
-                self.state.traffic_search.clear();
-                self.state.device_filter = None;
-                self.state.traffic_class = None;
-                self.state.timeline_lens = TimelineLens::All;
+            if self.state.selected_flow.is_some() {
+                self.state.selected_flow = None;
+            } else if has_filters {
+                self.state.clear_filters();
             } else {
                 self.state.selected_device = None;
                 self.state.selected_finding = None;
@@ -250,6 +505,10 @@ impl App {
             return;
         }
         if typing {
+            return;
+        }
+        if ctx.input(|i| i.modifiers.shift && i.key_pressed(Key::Slash)) {
+            self.state.help_open = true;
             return;
         }
         let keys = ctx.input(|i| {
@@ -267,18 +526,87 @@ impl App {
                 self.state.view = View::from_index(idx);
             }
         }
+        if ctx.input(|i| i.key_pressed(Key::Space)) {
+            self.state.paused = !self.state.paused;
+            let msg = if self.state.paused {
+                "Live view paused"
+            } else {
+                "Live view resumed"
+            };
+            self.state.toast(msg);
+        }
         if ctx.input(|i| i.key_pressed(Key::S)) && !self.snap.scan.running {
             self.backend.request_scan();
+            self.state.toast("Network scan started");
             self.last_fetch = Instant::now() - Duration::from_secs(1);
         }
         if ctx.input(|i| i.key_pressed(Key::Slash)) {
             match self.state.view {
                 View::Traffic => self.state.focus_traffic_search = true,
                 View::Devices => self.state.focus_device_search = true,
+                View::Threats => self.state.focus_threat_search = true,
                 _ => {
                     self.state.view = View::Devices;
                     self.state.focus_device_search = true;
                 }
+            }
+        }
+    }
+
+    fn execute_action(&mut self, action: palette::PaletteAction, ctx: &egui::Context) {
+        use palette::PaletteAction::*;
+        self.state.palette_open = false;
+        match action {
+            OpenView(view) => self.state.view = view,
+            InspectDevice(ip) => self.state.inspect(ip),
+            OpenFlow(id) => self.state.inspect_flow(id),
+            OpenFinding(id) => {
+                let muted = self.state.finding_muted(&id);
+                self.state.open_finding(id, muted);
+            }
+            Scan => {
+                if self.snap.scan.running {
+                    self.state.toast("Scan already running");
+                } else {
+                    self.backend.request_scan();
+                    self.state.toast("Network scan started");
+                }
+            }
+            CancelScan => {
+                if self.snap.scan.running {
+                    self.backend.request_scan_cancel();
+                    self.state.toast("Cancelling scan…");
+                }
+            }
+            TogglePause => {
+                self.state.paused = !self.state.paused;
+                let msg = if self.state.paused {
+                    "Live view paused"
+                } else {
+                    "Live view resumed"
+                };
+                self.state.toast(msg);
+            }
+            ExportReport => self.state.export_report(&self.snap),
+            CopyReport => self.state.copy_report(ctx, &self.snap),
+            ShowHelp => self.state.help_open = true,
+            RenameDevice(ip) => {
+                let current = self
+                    .snap
+                    .devices
+                    .iter()
+                    .find(|d| d.ip == ip)
+                    .map(|d| self.state.device_label(d))
+                    .unwrap_or_else(|| ip.to_string());
+                self.state.start_rename(ip, current);
+            }
+            ToggleMute(id) => {
+                let muted = self.state.profile.toggle_finding_muted(&id);
+                self.state.toast(if muted {
+                    "Finding muted · shown under Muted"
+                } else {
+                    "Finding restored to active list"
+                });
             }
         }
     }
@@ -344,7 +672,7 @@ impl App {
         }
     }
 
-    fn render(&mut self, ui: &mut egui::Ui) {
+    fn render(&mut self, ui: &mut egui::Ui) -> Option<palette::PaletteAction> {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         let App {
@@ -356,7 +684,7 @@ impl App {
         let backend = self.backend.as_ref();
         let full = ui.max_rect();
         if full.width() < 200.0 || full.height() < 120.0 {
-            return;
+            return None;
         }
         paint_background(ui.painter(), full);
 
@@ -377,13 +705,25 @@ impl App {
         let mut y = head_rect.bottom();
 
         // ---- Capture error banner ----
-        if let Some(err) = snap.capture.error.as_deref() {
+        if let Some(err) = snap.capture.error.clone() {
             if !state.error_dismissed {
                 let banner = Rect::from_min_size(
                     Pos2::new(main_left, y),
                     Vec2::new(full.right() - main_left, 34.0),
                 );
-                draw_error_banner(ui, banner, err, state);
+                draw_error_banner(ui, banner, &err, state);
+                y += 34.0;
+            }
+        }
+
+        // ---- Startup notice (e.g. live capture fell back to demo) ----
+        if let Some(notice) = state.startup_notice.clone() {
+            if !state.notice_dismissed {
+                let banner = Rect::from_min_size(
+                    Pos2::new(main_left, y),
+                    Vec2::new(full.right() - main_left, 34.0),
+                );
+                draw_notice_banner(ui, banner, &notice, state);
                 y += 34.0;
             }
         }
@@ -392,6 +732,18 @@ impl App {
         if content_rect.height() > 20.0 && content_rect.width() > 20.0 {
             draw_view(ui, content_rect, snap, state, backend, *ml_rate, time);
         }
+        draw_toast(ui, state);
+        if state.help_open {
+            draw_help(ui, state);
+        }
+        if state.rename_device.is_some() {
+            draw_rename(ui, state);
+        }
+        if state.palette_open {
+            palette::show(ui, snap, state)
+        } else {
+            None
+        }
     }
 }
 
@@ -399,7 +751,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Fetch at ~20 Hz; animations run at frame rate from cached snapshot.
-        if self.last_fetch.elapsed() >= Duration::from_millis(45) {
+        // While paused the snapshot is frozen for inspection.
+        if !self.state.paused && self.last_fetch.elapsed() >= Duration::from_millis(45) {
             let snap = self.backend.snapshot();
             let infers = snap.ml.flow_infers;
             let now = Instant::now();
@@ -416,8 +769,15 @@ impl eframe::App for App {
         }
         self.validate_selection();
         self.handle_keys(&ctx);
+        if let Some(action) = self.render(ui) {
+            self.execute_action(action, &ctx);
+        }
+        if let Some(res) = self.state.profile.save_if_dirty() {
+            if let Err(e) = res {
+                self.state.toast(format!("Could not save profile · {e}"));
+            }
+        }
         self.update_shot(&ctx);
-        self.render(ui);
         if self.snap.scan.running {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else {
@@ -720,13 +1080,14 @@ fn draw_sidebar(
 
     // ---- Shortcut hints ----
     let hints = [
-        ("/", "Search devices"),
         ("1–6", "Switch view"),
+        ("/", "Search current view"),
+        ("Ctrl K", "Jump anywhere"),
         ("S", "Scan network"),
-        ("Esc", "Clear selection"),
+        ("Space", "Pause live view"),
     ];
     let mut hy = y + 26.0;
-    if hy + 110.0 < rect.bottom() - 190.0 {
+    if hy + 140.0 < rect.bottom() - 190.0 {
         painter.text(
             Pos2::new(left + 14.0, hy),
             Align2::LEFT_CENTER,
@@ -743,7 +1104,9 @@ fn draw_sidebar(
         );
         hy += 30.0;
         for (key, label) in hints {
-            let chip = Rect::from_min_size(Pos2::new(left + 14.0, hy - 9.0), Vec2::new(34.0, 18.0));
+            let chip_w = if key.chars().count() > 2 { 42.0 } else { 34.0 };
+            let chip =
+                Rect::from_min_size(Pos2::new(left + 14.0, hy - 9.0), Vec2::new(chip_w, 18.0));
             painter.rect_filled(chip, CornerRadius::same(2), theme::PANEL2);
             painter.rect_stroke(
                 chip,
@@ -759,9 +1122,14 @@ fn draw_sidebar(
                 theme::DIM,
             );
             painter.text(
-                Pos2::new(left + 58.0, hy),
+                Pos2::new(left + 24.0 + chip_w, hy),
                 Align2::LEFT_CENTER,
-                label,
+                w::fit_text(
+                    &painter,
+                    label,
+                    &theme::sans(11.0),
+                    right - (left + 24.0 + chip_w) - 10.0,
+                ),
                 theme::sans(11.0),
                 theme::FAINT,
             );
@@ -852,8 +1220,17 @@ fn draw_sidebar(
         Stroke::new(1.0, theme::BORDER),
     );
     let demo = snap.simulated || snap.capture.mode == "demo";
-    let (cap_label, cap_col) = if demo {
-        ("Demo network".to_owned(), theme::CYAN)
+    let (cap_label, cap_col) = if state.paused {
+        ("View paused".to_owned(), theme::AMBER)
+    } else if demo {
+        (
+            if state.startup_notice.is_some() {
+                "Demo · live unavailable".to_owned()
+            } else {
+                "Demo network".to_owned()
+            },
+            theme::CYAN,
+        )
     } else if snap.capture.mode == "replay" {
         ("Replaying capture".to_owned(), theme::CYAN)
     } else if snap.capture.error.is_some() {
@@ -877,7 +1254,9 @@ fn draw_sidebar(
         theme::sans_md(11.5),
         theme::TEXT,
     );
-    let link_line = if demo {
+    let link_line = if state.paused {
+        "snapshot frozen · Space resumes".to_owned()
+    } else if demo {
         "synthetic traffic".to_owned()
     } else {
         snap.capture
@@ -1019,18 +1398,76 @@ fn draw_logo_mark(painter: &egui::Painter, c: Pos2) {
 // View heading
 // ---------------------------------------------------------------------------
 
-fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &UiState) {
+fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, theme::BG);
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, theme::BORDER),
     );
+    let cy = rect.center().y;
+    let right = rect.right() - 24.0;
+    let btn_h = 26.0;
+    let help_rect = Rect::from_min_size(
+        Pos2::new(right - 28.0, cy - btn_h / 2.0),
+        Vec2::new(28.0, btn_h),
+    );
+    let report_rect = Rect::from_min_size(
+        Pos2::new(help_rect.left() - 8.0 - 88.0, cy - btn_h / 2.0),
+        Vec2::new(88.0, btn_h),
+    );
+    let pause_w = 82.0;
+    let pause_rect = Rect::from_min_size(
+        Pos2::new(report_rect.left() - 8.0 - pause_w, cy - btn_h / 2.0),
+        Vec2::new(pause_w, btn_h),
+    );
+
+    let pause_clicked = header_button(
+        ui,
+        &painter,
+        pause_rect,
+        if state.paused { "Resume" } else { "Pause" },
+        "pause-btn",
+        state.paused,
+        theme::AMBER,
+    );
+    if pause_clicked {
+        state.paused = !state.paused;
+        let msg = if state.paused {
+            "Live view paused"
+        } else {
+            "Live view resumed"
+        };
+        state.toast(msg);
+    }
+    if header_button(
+        ui,
+        &painter,
+        report_rect,
+        "Report",
+        "report-btn",
+        false,
+        theme::CYAN,
+    ) {
+        state.export_report(snap);
+    }
+    if header_button(
+        ui,
+        &painter,
+        help_rect,
+        "?",
+        "help-btn",
+        state.help_open,
+        theme::CYAN,
+    ) {
+        state.help_open = true;
+    }
+
     let title = state.view.name();
     let title_font = theme::display(23.0);
     let title_font_measure = title_font.clone();
     painter.text(
-        Pos2::new(rect.left() + 24.0, rect.center().y),
+        Pos2::new(rect.left() + 24.0, cy),
         Align2::LEFT_CENTER,
         title,
         title_font,
@@ -1041,64 +1478,108 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &UiState) {
     let scope_font = theme::sans_md(11.5);
     let sx = rect.left() + 24.0 + tw + 16.0;
     painter.line_segment(
-        [
-            Pos2::new(sx - 9.0, rect.center().y - 9.0),
-            Pos2::new(sx - 9.0, rect.center().y + 9.0),
-        ],
+        [Pos2::new(sx - 9.0, cy - 9.0), Pos2::new(sx - 9.0, cy + 9.0)],
         Stroke::new(1.0, theme::BORDER),
     );
+    let scope_max = (pause_rect.left() - 20.0 - sx).clamp(50.0, 330.0);
     painter.text(
-        Pos2::new(sx, rect.center().y),
+        Pos2::new(sx, cy),
         Align2::LEFT_CENTER,
-        w::fit_text(
-            &painter,
-            &scope,
-            &scope_font,
-            (rect.width() * 0.42).max(80.0),
-        ),
+        w::fit_text(&painter, &scope, &scope_font, scope_max),
         scope_font,
         theme::FAINT,
     );
 
-    let right = rect.right() - 24.0;
-    if snap.scan.running {
-        let elapsed = (snap.now - snap.scan.started_unix).max(0.0);
-        let msg = format!("Scanning {scope} · {elapsed:.0}s");
-        let font = theme::sans_md(11.5);
-        let fitted = w::fit_text(&painter, &msg, &font, 340.0);
-        painter.text(
-            Pos2::new(right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            fitted,
-            font,
-            theme::CYAN,
-        );
-    } else if let Some(err) = snap.scan.last_error.as_deref() {
-        let font = theme::sans_md(11.5);
-        let fitted = w::fit_text(&painter, err, &font, 340.0);
-        painter.text(
-            Pos2::new(right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            fitted,
-            font,
-            theme::AMBER,
-        );
-    } else if snap.scan.state == "done" {
-        let msg = format!(
-            "Last scan · {} hosts · {:.1}s",
-            snap.scan.hosts_found,
-            snap.scan.duration_ms as f64 / 1000.0
-        );
-        let font = theme::sans(11.0);
-        let fitted = w::fit_text(&painter, &msg, &font, 300.0);
-        painter.text(
-            Pos2::new(right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            fitted,
-            font,
-            theme::FAINT,
-        );
+    let status_right = pause_rect.left() - 16.0;
+    let status_max = (status_right - (sx + 90.0)).clamp(60.0, 310.0);
+    if status_max > 70.0 {
+        if snap.scan.running {
+            let elapsed = (snap.now - snap.scan.started_unix).max(0.0);
+            let msg = format!("Scanning {scope} · {elapsed:.0}s");
+            let font = theme::sans_md(11.5);
+            let fitted = w::fit_text(&painter, &msg, &font, status_max);
+            painter.text(
+                Pos2::new(status_right, cy),
+                Align2::RIGHT_CENTER,
+                fitted,
+                font,
+                theme::CYAN,
+            );
+        } else if let Some(err) = snap.scan.last_error.as_deref() {
+            let font = theme::sans_md(11.5);
+            let fitted = w::fit_text(&painter, err, &font, status_max);
+            painter.text(
+                Pos2::new(status_right, cy),
+                Align2::RIGHT_CENTER,
+                fitted,
+                font,
+                theme::AMBER,
+            );
+        } else if snap.scan.state == "done" {
+            let msg = format!(
+                "Last scan · {} hosts · {:.1}s",
+                snap.scan.hosts_found,
+                snap.scan.duration_ms as f64 / 1000.0
+            );
+            let font = theme::sans(11.0);
+            let fitted = w::fit_text(&painter, &msg, &font, status_max);
+            painter.text(
+                Pos2::new(status_right, cy),
+                Align2::RIGHT_CENTER,
+                fitted,
+                font,
+                theme::FAINT,
+            );
+        }
     }
+}
+
+fn header_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    id: &str,
+    active: bool,
+    accent: Color32,
+) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let hovered = resp.hovered();
+    let fill = if active {
+        theme::alpha(accent, 28)
+    } else if hovered {
+        theme::RAISED
+    } else {
+        theme::PANEL
+    };
+    let border = if active || hovered {
+        theme::alpha(accent, 190)
+    } else {
+        theme::BORDER
+    };
+    painter.rect_filled(rect, CornerRadius::same(2), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let color = if active || hovered {
+        accent
+    } else {
+        theme::DIM
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::sans_md(11.0),
+        color,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 fn network_scope(snap: &Snapshot) -> String {
@@ -1191,6 +1672,276 @@ fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
     let _ = resp.on_hover_text("Dismiss");
     if clicked {
         state.error_dismissed = true;
+    }
+}
+
+fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &mut UiState) {
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x22, 0x1C, 0x12),
+    );
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, theme::alpha(theme::AMBER, 140)),
+    );
+    let cy = rect.center().y;
+    let x = rect.left() + 24.0;
+    let tag = if notice.to_ascii_lowercase().contains("demo") {
+        "DEMO"
+    } else {
+        "NOTICE"
+    };
+    let tag_font = theme::sans_bd(10.5);
+    let tag_w = w::measure(&painter, tag, &tag_font);
+    painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        tag,
+        tag_font,
+        theme::AMBER,
+    );
+    let close_rect =
+        Rect::from_center_size(Pos2::new(rect.right() - 20.0, cy), Vec2::new(24.0, 24.0));
+    let text_x = x + tag_w + 12.0;
+    let text_max = (close_rect.left() - 12.0 - text_x).max(60.0);
+    painter.text(
+        Pos2::new(text_x, cy),
+        Align2::LEFT_CENTER,
+        w::fit_text(&painter, notice, &theme::sans_md(11.5), text_max),
+        theme::sans_md(11.5),
+        theme::TEXT,
+    );
+    let resp = ui.interact(
+        close_rect,
+        ui.scope_id().with("notice-close"),
+        Sense::click(),
+    );
+    let color = if resp.hovered() {
+        theme::TEXT
+    } else {
+        theme::DIM
+    };
+    painter.text(
+        close_rect.center(),
+        Align2::CENTER_CENTER,
+        "×",
+        theme::sans_md(16.0),
+        color,
+    );
+    if resp.clicked() {
+        state.notice_dismissed = true;
+    }
+}
+
+fn draw_toast(ui: &mut Ui, state: &mut UiState) {
+    let Some((msg, at)) = state.toast.clone() else {
+        return;
+    };
+    if at.elapsed() > Duration::from_secs(5) {
+        state.toast = None;
+        return;
+    }
+    let full = ui.max_rect();
+    let font = theme::sans_md(11.5);
+    let max_w = (full.width() * 0.55).clamp(220.0, 620.0);
+    let painter = ui.painter().with_clip_rect(full);
+    let fitted = w::fit_text(&painter, &msg, &font, max_w - 34.0);
+    let tw = w::measure(&painter, &fitted, &font);
+    let w_box = (tw + 38.0).min(max_w);
+    let rect = Rect::from_min_size(
+        Pos2::new(full.right() - w_box - 18.0, full.bottom() - 46.0),
+        Vec2::new(w_box, 32.0),
+    );
+    painter.rect_filled(rect, CornerRadius::same(2), theme::DEEP);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, theme::alpha(theme::CYAN, 170)),
+        StrokeKind::Inside,
+    );
+    painter.circle_filled(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        3.0,
+        theme::CYAN,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        fitted,
+        font,
+        theme::TEXT,
+    );
+    ui.ctx().request_repaint_after(Duration::from_millis(250));
+}
+
+fn draw_help(ui: &mut Ui, state: &mut UiState) {
+    let ctx = ui.ctx().clone();
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new("Shortcuts & navigation")
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -20.0))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(580.0)
+        .open(&mut open)
+        .show(&ctx, |ui| {
+            ui.set_min_width(560.0);
+            let heading = |ui: &mut Ui, text: &str| {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(theme::sans_bd(11.0))
+                        .color(theme::CYAN),
+                );
+            };
+            let row = |ui: &mut Ui, keys: &str, desc: &str| {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [128.0, 20.0],
+                        egui::Label::new(
+                            egui::RichText::new(keys)
+                                .font(theme::sans_md(11.5))
+                                .color(theme::TEXT),
+                        ),
+                    );
+                    ui.label(
+                        egui::RichText::new(desc)
+                            .font(theme::sans(12.0))
+                            .color(theme::DIM),
+                    );
+                });
+            };
+            heading(ui, "MOVE");
+            row(
+                ui,
+                "1 – 6",
+                "Overview, Devices, Traffic, Threats, Network, Timeline",
+            );
+            row(
+                ui,
+                "Ctrl + K",
+                "Jump to any device, flow, finding or action",
+            );
+            row(ui, "/", "Search the current view");
+            row(
+                ui,
+                "Esc",
+                "Close overlay, clear flow, clear filters, clear selection",
+            );
+            heading(ui, "ACT");
+            row(ui, "S", "Scan local subnets for devices and open ports");
+            row(
+                ui,
+                "Space",
+                "Pause or resume the live view without losing data",
+            );
+            row(ui, "Report", "Write an offline HTML report to Downloads");
+            heading(ui, "INVESTIGATE");
+            row(
+                ui,
+                "Traffic",
+                "Click a flow to open its full inspector; click headers to sort",
+            );
+            row(
+                ui,
+                "Network",
+                "Hover a node to see live rates; click to focus; double-click to inspect",
+            );
+            row(
+                ui,
+                "Devices",
+                "Rename any device and jump straight to its flows",
+            );
+            row(
+                ui,
+                "Threats",
+                "Mute noisy findings; mute state is saved locally",
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if close || !open {
+        state.help_open = false;
+    }
+}
+
+fn draw_rename(ui: &mut Ui, state: &mut UiState) {
+    let Some((ip, mut name)) = state.rename_device.take() else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    let focus = state.rename_focus;
+    state.rename_focus = false;
+    let mut save = false;
+    let mut cancel = false;
+    let mut reset = false;
+    egui::Window::new("Rename device")
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -50.0))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(360.0)
+        .show(&ctx, |ui| {
+            ui.set_min_width(340.0);
+            ui.label(
+                egui::RichText::new(format!("{ip} · local alias"))
+                    .font(theme::sans(11.0))
+                    .color(theme::DIM),
+            );
+            ui.add_space(6.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .id(egui::Id::unique("np-rename-input"))
+                    .hint_text("e.g. Living room TV")
+                    .desired_width(340.0)
+                    .font(theme::sans(13.0)),
+            );
+            if focus {
+                resp.request_focus();
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Stored only on this machine. Leave empty to use the discovered name.",
+                )
+                .font(theme::sans(10.5))
+                .color(theme::FAINT),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.button("Reset name").clicked() {
+                    reset = true;
+                }
+            });
+        });
+    if save {
+        if state.profile.set_device_name(ip, &name) {
+            state.toast(format!("Saved name for {ip}"));
+        }
+        state.rename_device = None;
+        ctx.memory_mut(|m| m.stop_text_input());
+    } else if reset {
+        if state.profile.set_device_name(ip, "") {
+            state.toast(format!("Reset name for {ip}"));
+        }
+        state.rename_device = None;
+        ctx.memory_mut(|m| m.stop_text_input());
+    } else if cancel {
+        state.rename_device = None;
+        ctx.memory_mut(|m| m.stop_text_input());
+    } else {
+        state.rename_device = Some((ip, name));
     }
 }
 

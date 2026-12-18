@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.join("../..").canonicalize().unwrap_or(manifest.join("../.."));
+    let root = manifest
+        .join("../..")
+        .canonicalize()
+        .unwrap_or(manifest.join("../.."));
     let c_dir = root.join("c");
     let cpp_dir = root.join("cpp");
 

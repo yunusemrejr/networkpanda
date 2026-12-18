@@ -1604,6 +1604,16 @@ impl Backend for PreviewBackend {
             *guard = Some(elapsed);
         }
     }
+
+    fn request_scan_cancel(&self) {
+        let elapsed = self.elapsed();
+        let mut guard = self.scan_started.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*guard, Some(s) if elapsed - s < 4.2) {
+            // End the simulated scan immediately; the elapsed clamp keeps the
+            // completed state deterministic.
+            *guard = Some(elapsed - 4.3);
+        }
+    }
 }
 
 fn finding_ids_for(dev: Ipv4Addr) -> Vec<String> {

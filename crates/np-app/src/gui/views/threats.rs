@@ -1,9 +1,10 @@
-use crate::gui::views::status_dot;
+use crate::gui::views::{search_box, status_dot};
 use crate::gui::{theme, widgets as w, UiState};
 use eframe::egui::{
-    self, Align, Align2, Color32, Layout, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, Layout, Painter, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
 };
-use np_core::model::{Finding, Snapshot};
+use np_core::model::{Finding, Severity, Snapshot};
 
 fn draw_wrapped(
     painter: &Painter,
@@ -31,21 +32,232 @@ fn sentence(s: &str) -> String {
     }
 }
 
+fn finding_brief(f: &Finding, snap: &Snapshot, state: &UiState) -> String {
+    let dev = finding_device_name(f, snap, state);
+    let ip = f
+        .device_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "network-wide".to_owned());
+    format!(
+        "[{sev}] {title}\nDevice: {dev} ({ip})\nCategory: {cat} · hits {hits} · first {first} · last {last}\n\nWhat we observed\n{detail}\n\nWhy it matters\n{meaning}\n\nWhat to do\n{advice}\n",
+        sev = f.severity.label(),
+        title = f.title,
+        cat = f.category,
+        hits = f.hits,
+        first = w::utc_datetime(f.first_seen),
+        last = w::utc_datetime(f.last_seen),
+        detail = f.detail,
+        meaning = f.meaning,
+        advice = f.advice
+    )
+}
+
+fn finding_device_name(f: &Finding, snap: &Snapshot, state: &UiState) -> String {
+    if let Some(ip) = f.device_ip {
+        if let Some(d) = snap.devices.iter().find(|d| d.ip == ip) {
+            let name = state.profile.device_name(d);
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    f.device_name.clone()
+}
+
+fn threat_button(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    label: &str,
+    id: &str,
+    primary: bool,
+    accent: Color32,
+) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let hovered = resp.hovered();
+    let (fill, border, text) = if primary {
+        if hovered {
+            (accent, accent, theme::DEEP)
+        } else {
+            (theme::alpha(accent, 210), accent, theme::DEEP)
+        }
+    } else if hovered {
+        (theme::RAISED, theme::alpha(accent, 180), accent)
+    } else {
+        (theme::PANEL2, theme::BORDER, accent)
+    };
+    painter.rect_filled(rect, CornerRadius::same(2), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        w::fit_text(painter, label, &theme::sans_md(11.0), rect.width() - 8.0),
+        theme::sans_md(11.0),
+        text,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
+    let ctx = ui.ctx().clone();
     let painter = ui.painter().with_clip_rect(rect);
     let area = rect.shrink2(Vec2::new(22.0, 14.0));
     if area.width() < 300.0 || area.height() < 200.0 {
         return;
     }
+
+    // ---- Search + severity / mute filter band ----
+    let search_w = (area.width() * 0.26).clamp(200.0, 300.0);
+    let search_rect = Rect::from_min_size(area.min, Vec2::new(search_w, 27.0));
+    let _ = search_box(
+        ui,
+        search_rect,
+        &mut state.threat_search,
+        "title, device, category, evidence…",
+        &mut state.focus_threat_search,
+    );
+    let muted_count = snap
+        .findings
+        .iter()
+        .filter(|f| state.finding_muted(&f.id))
+        .count();
+    let active_count = snap.findings.len().saturating_sub(muted_count);
+    let summary = format!("{active_count} active · {muted_count} muted");
+    let summary_font = theme::sans(11.0);
+    let sw = w::measure(&painter, &summary, &summary_font);
+    if area.right() - sw > search_rect.right() + 12.0 {
+        painter.text(
+            Pos2::new(area.right(), area.top() + 7.0),
+            Align2::RIGHT_TOP,
+            &summary,
+            summary_font,
+            theme::FAINT,
+        );
+    }
+
+    let chips_y = area.top() + 34.0;
+    let chips_rect = Rect::from_min_size(
+        Pos2::new(area.left(), chips_y),
+        Vec2::new(area.width(), 26.0),
+    );
+    let mut chosen_sev: Option<Option<Severity>> = None;
+    let mut toggle_muted = false;
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(chips_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let sev_counts = |sev: Severity| -> usize {
+                snap.findings
+                    .iter()
+                    .filter(|f| {
+                        f.severity == sev && state.finding_muted(&f.id) == state.show_muted_findings
+                    })
+                    .count()
+            };
+            if w::chip_widget(
+                ui,
+                "All",
+                theme::CYAN,
+                state.threat_severity.is_none(),
+                false,
+                None,
+            )
+            .clicked()
+            {
+                chosen_sev = Some(None);
+            }
+            for (sev, title, col) in [
+                (Severity::Critical, "Critical", theme::RED),
+                (Severity::High, "High", theme::ORANGE),
+                (Severity::Medium, "Medium", theme::AMBER),
+                (Severity::Low, "Low", theme::SKY),
+                (Severity::Info, "Info", theme::BLUE),
+            ] {
+                let short = format!("{} {}", title, sev_counts(sev));
+                if w::chip_widget(
+                    ui,
+                    &short,
+                    col,
+                    state.threat_severity == Some(sev),
+                    true,
+                    None,
+                )
+                .clicked()
+                {
+                    chosen_sev = Some(Some(sev));
+                }
+            }
+            let muted_label = format!("Muted {}", muted_count);
+            if w::chip_widget(
+                ui,
+                &muted_label,
+                theme::FAINT,
+                state.show_muted_findings,
+                true,
+                None,
+            )
+            .clicked()
+            {
+                toggle_muted = true;
+            }
+        },
+    );
+    if let Some(sev) = chosen_sev {
+        state.threat_severity = sev;
+    }
+    if toggle_muted {
+        state.show_muted_findings = !state.show_muted_findings;
+    }
+
+    let body_top = chips_y + 26.0 + 10.0;
     let gap = 24.0;
     let left_w = (area.width() * 0.4).clamp(330.0, 450.0);
-    let list_rect = Rect::from_min_size(area.min, Vec2::new(left_w, area.height()));
+    let list_rect = Rect::from_min_size(
+        Pos2::new(area.left(), body_top),
+        Vec2::new(left_w, (area.bottom() - body_top).max(80.0)),
+    );
     let detail_rect = Rect::from_min_size(
-        Pos2::new(area.left() + left_w + gap, area.top()),
-        Vec2::new(area.width() - left_w - gap, area.height()),
+        Pos2::new(area.left() + left_w + gap, body_top),
+        Vec2::new(
+            area.width() - left_w - gap,
+            (area.bottom() - body_top).max(80.0),
+        ),
     );
 
-    let mut sorted: Vec<&Finding> = snap.findings.iter().collect();
+    let query = state.threat_search.trim().to_ascii_lowercase();
+    let mut sorted: Vec<&Finding> = snap
+        .findings
+        .iter()
+        .filter(|f| state.finding_muted(&f.id) == state.show_muted_findings)
+        .filter(|f| {
+            state
+                .threat_severity
+                .map(|s| f.severity == s)
+                .unwrap_or(true)
+        })
+        .filter(|f| {
+            if query.is_empty() {
+                return true;
+            }
+            let dev = finding_device_name(f, snap, state);
+            let hay = format!(
+                "{} {} {} {} {} {}",
+                f.title, f.detail, f.meaning, f.advice, f.category, dev
+            )
+            .to_ascii_lowercase();
+            hay.contains(&query)
+        })
+        .collect();
     sorted.sort_by(|a, b| {
         b.severity.rank().cmp(&a.severity.rank()).then_with(|| {
             b.last_seen
@@ -64,33 +276,62 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         .and_then(|id| sorted.iter().find(|f| &f.id == id).copied());
 
     // ---- Findings list ----
+    let header_meta = if state.show_muted_findings {
+        format!("{} muted", sorted.len())
+    } else if sorted.len() == active_count {
+        format!("{} active", sorted.len())
+    } else {
+        format!("{} of {} active", sorted.len(), active_count)
+    };
     let l_content = w::panel_with_header(
         &painter,
         list_rect,
-        "Findings",
-        Some(&format!("{} active", sorted.len())),
-        theme::BORDER,
+        if state.show_muted_findings {
+            "Muted findings"
+        } else {
+            "Findings"
+        },
+        Some(&header_meta),
+        if state.show_muted_findings {
+            theme::FAINT
+        } else {
+            theme::BORDER
+        },
     );
     if l_content.width() > 100.0 && l_content.height() > 30.0 {
         if sorted.is_empty() {
             let c = l_content.center();
-            status_dot(&painter, Pos2::new(c.x, c.y - 20.0), theme::LIME, false);
+            let (headline, hint, dot_col) = if state.show_muted_findings {
+                (
+                    "No muted findings",
+                    "Mute a noisy finding from its detail to keep it out of the active list.",
+                    theme::FAINT,
+                )
+            } else if snap.findings.is_empty() || active_count == 0 {
+                (
+                    "No active findings",
+                    "New issues will appear here as traffic is analysed.",
+                    theme::LIME,
+                )
+            } else {
+                (
+                    "No findings match this filter",
+                    "Clear the search, choose All, or switch to Muted.",
+                    theme::AMBER,
+                )
+            };
+            status_dot(&painter, Pos2::new(c.x, c.y - 20.0), dot_col, false);
             painter.text(
                 Pos2::new(c.x, c.y - 2.0),
                 Align2::CENTER_CENTER,
-                "No active findings",
+                headline,
                 theme::sans_sb(13.0),
                 theme::TEXT,
             );
             painter.text(
                 Pos2::new(c.x, c.y + 18.0),
                 Align2::CENTER_CENTER,
-                w::fit_text(
-                    &painter,
-                    "New issues will appear here as traffic is analysed.",
-                    &theme::sans(11.5),
-                    l_content.width() - 24.0,
-                ),
+                w::fit_text(&painter, hint, &theme::sans(11.5), l_content.width() - 24.0),
                 theme::sans(11.5),
                 theme::FAINT,
             );
@@ -156,6 +397,18 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     theme::sans(10.5),
                                     theme::FAINT,
                                 );
+                                if state.finding_muted(&f.id) {
+                                    let muted_x = cat_x
+                                        + w::measure(&list_painter, &cat, &theme::sans(10.5))
+                                        + 8.0;
+                                    list_painter.text(
+                                        Pos2::new(muted_x, row.top() + 10.0),
+                                        Align2::LEFT_CENTER,
+                                        "MUTED",
+                                        theme::sans_md(9.5),
+                                        theme::AMBER,
+                                    );
+                                }
                                 let age_txt = w::age_from(f.last_seen, snap.now);
                                 let age_font = theme::sans(10.5);
                                 let aw = w::measure(&list_painter, &age_txt, &age_font);
@@ -179,10 +432,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     theme::sans_sb(12.0),
                                     theme::TEXT,
                                 );
-                                let detail = if f.device_name.is_empty() {
+                                let dev_name = finding_device_name(f, snap, state);
+                                let detail = if dev_name.is_empty() {
                                     f.detail.clone()
                                 } else {
-                                    format!("{} · {}", f.device_name, f.detail)
+                                    format!("{} · {}", dev_name, f.detail)
                                 };
                                 list_painter.text(
                                     Pos2::new(row.left() + 12.0, row.top() + 48.0),
@@ -217,7 +471,50 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     // ---- Detail ----
+    let any_active = active_count > 0;
     match selected {
+        None if any_active || muted_count > 0 || !snap.findings.is_empty() => {
+            let content = w::panel_with_header(
+                &painter,
+                detail_rect,
+                "Summary",
+                Some("no matches"),
+                theme::AMBER,
+            );
+            if content.width() < 160.0 || content.height() < 80.0 {
+                return;
+            }
+            let left = content.left();
+            let right = content.right();
+            let mut y = content.top() + 10.0;
+            painter.text(
+                Pos2::new(left, y),
+                Align2::LEFT_TOP,
+                if state.show_muted_findings {
+                    "No muted findings"
+                } else {
+                    "No matching findings"
+                },
+                theme::display(24.0),
+                theme::AMBER,
+            );
+            y += 40.0;
+            let sub = if state.show_muted_findings {
+                "Mute a noisy finding from its detail to hide it from the active list. Muted findings stay recoverable here."
+            } else if !state.threat_search.trim().is_empty() || state.threat_severity.is_some() {
+                "Clear the search or choose All to see every active finding."
+            } else {
+                "Active findings are hidden by the current filter. Press Esc to reset."
+            };
+            let _ = draw_wrapped(
+                &painter,
+                Pos2::new(left, y),
+                sub,
+                theme::sans(12.5),
+                theme::DIM,
+                (right - left).min(680.0),
+            );
+        }
         None => {
             let content = w::panel_with_header(
                 &painter,
@@ -344,9 +641,10 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             painter.galley(Pos2::new(left, y), title_galley, theme::TEXT);
             y += title_h + 12.0;
 
+            let dev_name = finding_device_name(f, snap, state);
             let mut dev_txt = String::new();
-            if !f.device_name.is_empty() {
-                dev_txt.push_str(&f.device_name);
+            if !dev_name.is_empty() {
+                dev_txt.push_str(&dev_name);
             }
             if let Some(ip) = f.device_ip {
                 if !dev_txt.is_empty() && !dev_txt.contains(&ip.to_string()) {
@@ -358,47 +656,73 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 painter.text(
                     Pos2::new(left, y + 2.0),
                     Align2::LEFT_CENTER,
-                    w::fit_text(&painter, &dev_txt, &theme::sans_md(12.0), width - 140.0),
+                    w::fit_text(
+                        &painter,
+                        &dev_txt,
+                        &theme::sans_md(12.0),
+                        (width - 252.0).max(60.0),
+                    ),
                     theme::sans_md(12.0),
                     theme::DIM,
                 );
             }
+            // Action buttons on the right of the entity line.
+            let btn_y = y - 12.0;
+            let open_w = 96.0;
+            let copy_w = 54.0;
+            let mute_w = 76.0;
+            let open_rect = Rect::from_min_size(
+                Pos2::new(left + width - open_w, btn_y),
+                Vec2::new(open_w, 28.0),
+            );
+            let copy_rect = Rect::from_min_size(
+                Pos2::new(open_rect.left() - 6.0 - copy_w, btn_y),
+                Vec2::new(copy_w, 28.0),
+            );
+            let mute_rect = Rect::from_min_size(
+                Pos2::new(copy_rect.left() - 6.0 - mute_w, btn_y),
+                Vec2::new(mute_w, 28.0),
+            );
+            let muted = state.finding_muted(&f.id);
+            if threat_button(
+                ui,
+                &painter,
+                mute_rect,
+                if muted { "Unmute" } else { "Mute" },
+                "threat-mute",
+                false,
+                theme::AMBER,
+            ) {
+                let now_muted = state.profile.toggle_finding_muted(&f.id);
+                state.selected_finding = None;
+                state.toast(if now_muted {
+                    "Finding muted · recover it under Muted"
+                } else {
+                    "Finding restored to active list"
+                });
+            }
+            if threat_button(
+                ui,
+                &painter,
+                copy_rect,
+                "Copy",
+                "threat-copy",
+                false,
+                theme::CYAN,
+            ) {
+                let brief = finding_brief(f, snap, state);
+                state.copy_text(&ctx, "Finding brief", brief);
+            }
             if let Some(ip) = f.device_ip {
-                let btn = Rect::from_min_size(
-                    Pos2::new(left + width - 112.0, y - 12.0),
-                    Vec2::new(112.0, 28.0),
-                );
-                let resp = ui.interact(
-                    btn,
-                    ui.scope_id().with(("threat-open", f.id.as_str())),
-                    Sense::click(),
-                );
-                let hovered = resp.hovered();
-                painter.rect_filled(
-                    btn,
-                    egui::CornerRadius::same(2),
-                    if hovered { theme::CYAN } else { theme::PANEL },
-                );
-                painter.rect_stroke(
-                    btn,
-                    egui::CornerRadius::same(2),
-                    Stroke::new(1.0, theme::CYAN),
-                    egui::StrokeKind::Inside,
-                );
-                let label = "Open device";
-                let font = theme::sans_md(11.5);
-                let lw = w::measure(&painter, label, &font);
-                painter.text(
-                    Pos2::new(btn.center().x - lw / 2.0, btn.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    font,
-                    if hovered { theme::PANEL } else { theme::CYAN },
-                );
-                if hovered {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if resp.clicked() {
+                if threat_button(
+                    ui,
+                    &painter,
+                    open_rect,
+                    "Open device",
+                    "threat-open",
+                    true,
+                    theme::CYAN,
+                ) {
                     state.inspect(ip);
                 }
             }
@@ -509,6 +833,23 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 theme::FAINT,
                             );
                             let max_peer = (width - mw - 26.0).max(40.0);
+                            let frow = Rect::from_min_size(
+                                Pos2::new(left, y - 3.0),
+                                Vec2::new(width, 23.0),
+                            );
+                            let fresp = ui.interact(
+                                frow,
+                                ui.scope_id().with(("threat-flow", fl.id)),
+                                Sense::click(),
+                            );
+                            if fresp.hovered() {
+                                painter.rect_filled(
+                                    frow,
+                                    egui::CornerRadius::ZERO,
+                                    theme::alpha(theme::DEEP, 170),
+                                );
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             painter.text(
                                 Pos2::new(left + 16.0, y),
                                 Align2::LEFT_TOP,
@@ -516,6 +857,9 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 theme::sans(12.0),
                                 theme::TEXT,
                             );
+                            if fresp.clicked() {
+                                state.inspect_flow(fl.id);
+                            }
                             y += 24.0;
                         }
                     }

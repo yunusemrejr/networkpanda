@@ -100,13 +100,9 @@ fn duration_label(seconds: f64) -> String {
     }
 }
 
-fn device_label(device: Option<&Device>, ev: &EventItem) -> String {
+fn device_label(state: &UiState, device: Option<&Device>, ev: &EventItem) -> String {
     if let Some(d) = device {
-        let name = if d.display_name.is_empty() {
-            d.ip.to_string()
-        } else {
-            d.display_name.clone()
-        };
+        let name = state.device_label(d);
         if name == d.ip.to_string() {
             name
         } else {
@@ -387,13 +383,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip));
                             let meta = if ev.kind == "resolved" {
                                 let by = dev
-                                    .map(|d| {
-                                        if d.display_name.is_empty() {
-                                            d.ip.to_string()
-                                        } else {
-                                            d.display_name.clone()
-                                        }
-                                    })
+                                    .map(|d| state.device_label(d))
                                     .or_else(|| ev.device_ip.map(|ip| ip.to_string()));
                                 match by {
                                     Some(name) => format!("{name} · cleared"),
@@ -410,7 +400,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     "Earlier scan".to_owned()
                                 }
                             } else {
-                                device_label(dev, ev)
+                                device_label(state, dev, ev)
                             };
                             list_painter.text(
                                 Pos2::new(text_x, row.top() + 49.0),
@@ -579,7 +569,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     y += title_h + 8.0;
 
     // Entity + lifecycle line.
-    let dev_txt = device_label(linked_device, ev);
+    let dev_txt = device_label(state, linked_device, ev);
     let mut meta = dev_txt;
     if let Some(f) = finding {
         let state_txt = if let Some(resolved_at) = f.resolved_at {

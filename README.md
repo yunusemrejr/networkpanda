@@ -10,6 +10,10 @@ external network dependency.
 
 ![networkpanda overview](docs/overview.png)
 
+![networkpanda traffic](docs/traffic.png)
+
+![networkpanda network](docs/network.png)
+
 ![networkpanda timeline](docs/timeline.png)
 
 ## Quick start
@@ -18,6 +22,7 @@ external network dependency.
 ./run.sh                 # build if needed, then open the live console
 ./run.sh --demo          # explore a simulated home network (no privileges needed)
 ./run.sh --replay capture.pcap
+./run.sh --demo --json   # full simulated snapshot as JSON (headless)
 ./run.sh --scan-only     # one LAN discovery scan, printed as JSON
 ```
 
@@ -45,8 +50,42 @@ when no display is available (useful for servers and CI screenshots).
 | Network | Topology at a glance, scan controls, discovery results and ML engine status. |
 | Timeline | What happened, in order: findings, resolutions, device activity and scans, with an incident brief and risk trajectory. |
 
-Keys: `1`–`6` switch views, `S` starts a discovery scan, `/` focuses search,
-`Esc` clears the current selection or search.
+### Working with the console
+
+- **Command palette** (`Ctrl+K`): fuzzy-jump to any device, flow, finding, view
+  or action — scan, cancel scan, pause, export report, copy Markdown brief,
+  mute a finding, show help. Arrow keys move, `Enter` runs, `Esc` closes.
+- **Header controls**: `Pause` freezes the live view for inspection, `Report`
+  writes a self-contained HTML incident report to `~/Downloads` when it exists
+  (otherwise the current directory; override with `NP_REPORT_DIR`), and `?`
+  opens the shortcut sheet. The palette's *Copy incident brief* puts a Markdown
+  summary on the clipboard.
+- **Flow inspector** (Traffic): click any flow for endpoints, live rate,
+  forward/reverse split, ML class confidence, hostnames/protocol evidence
+  (SNI, HTTP host, DNS, TLS, TCP flags), plus *Open device*, *Copy details*,
+  *Close* and *Filter to <class>*. Sort columns by Time/Rate/Class/Traffic/
+  Packets/Age, filter by class chips and scope (All/Active/Outbound/Inbound/LAN),
+  and search across IPs, ports, hosts, protocols and classes.
+- **Devices**: sort by Risk/Traffic/Name/IP, search names/aliases/IPs/vendors,
+  rename any device with a local alias, jump to its flows, copy its IP, and
+  click its top flows to open the inspector. `Open finding` jumps straight to
+  the finding detail.
+- **Threats**: search evidence, filter by severity, mute/unmute findings (muted
+  findings stay under the Muted chip), copy a finding brief, open the affected
+  device, or click a related flow to inspect it in Traffic.
+- **Network**: traffic-weighted topology with risk halos, cursor focus and
+  double-click to inspect a device, scan start/cancel, ML engine status and a
+  four-column discovery band.
+- **Timeline**: filter by All / Threats / Devices / Scans / Resolved and open
+  the linked finding or device from the incident brief.
+
+Keys: `1`–`6` switch views, `S` starts a discovery scan, `Ctrl+K` opens the
+command palette, `/` focuses the current search, `Space` pauses/resumes live
+data, `?` opens help, `Esc` clears the selected flow, filters or selection.
+
+Device aliases and muted findings are saved locally in
+`${XDG_CONFIG_HOME:-~/.config}/networkpanda/profile.json` (override with
+`NP_PROFILE`). They never leave your machine.
 
 ## CLI
 
@@ -67,7 +106,7 @@ OPTIONS
   --screenshot <PNG>    Save one frame to PNG and exit
   --delay-ms <MS>       Screenshot settle delay (default 1200)
   --seconds <N>         Live capture duration for --json headless runs
-  --json                Print JSON report (with --replay, --scan-only or --seconds)
+  --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
   --scan-only           Run one LAN scan, print the result and exit
   --seed <N>            Deterministic engine seed
   -h, --help            Show this help
@@ -80,6 +119,7 @@ Headless examples:
 ./run.sh --replay capture.pcap --json > report.json
 ./run.sh --scan-only --json > scan.json
 ./run.sh --seconds 5 --json > live.json
+./run.sh --demo --json > demo.json
 ./run.sh --demo --view threats --screenshot threats.png
 ./run.sh --demo --view timeline --screenshot timeline.png
 ```
@@ -87,7 +127,8 @@ Headless examples:
 `--json` output is the full `Snapshot` model: capture metadata, monotonic session
 totals, devices with risk deltas and risk history, flows, active and resolved
 findings, linked timeline events, recommendations, traffic history, scan summary
-and ML state.
+and ML state. `--demo --json` produces the same schema from the simulated demo
+network without needing a display or capture privileges.
 
 ## What it does under the hood
 
@@ -145,7 +186,9 @@ scripts/check.sh       # C + C++ tests, cargo test, workspace check
 The C test suite covers parser and pcap error paths; C++ tests cover
 classification, anomaly scoring and ML self-test. Rust tests cover the FFI
 wrappers, scanner helpers, the local probe path, cumulative totals across flow
-eviction, DNS-window expiry, finding resolution archives and risk deltas.
+eviction, DNS-window expiry, finding resolution archives and risk deltas, plus
+GUI helpers for traffic filtering/sorting, flow detail text, palette search,
+topology math, profile persistence and offline report export.
 
 ## Privacy and safety
 

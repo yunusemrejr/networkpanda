@@ -3,3 +3,5 @@
 pub mod backend;
 pub mod gui;
 pub mod preview;
+pub mod profile;
+pub mod report;

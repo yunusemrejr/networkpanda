@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # networkpanda launcher: builds the release binary when needed and runs it.
 # Usage: ./run.sh [--demo] [--replay FILE.pcap] [--screenshot out.png] [options]
+# Headless: ./run.sh --demo --json   ./run.sh --scan-only --json
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

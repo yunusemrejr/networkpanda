@@ -2736,8 +2736,11 @@ mod tests {
         let data = read_with_deadline(&mut stream, 1024, deadline, None);
         let elapsed = started.elapsed();
         assert!(data.is_empty());
-        assert!(elapsed < Duration::from_millis(600), "elapsed {:?}", elapsed);
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "elapsed {:?}",
+            elapsed
+        );
         handle.join().unwrap();
     }
-
 }

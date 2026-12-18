@@ -29,14 +29,15 @@ OPTIONS:
     --screenshot <PNG>    Save one frame to PNG and exit
     --delay-ms <MS>       Screenshot settle delay (default 1200)
     --seconds <N>         Live capture duration for --json headless runs
-    --json                Print JSON report (use with --replay, --scan-only or --seconds)
+    --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help
     -V, --version         Show version
 
 KEYS:
-    1-6 views   S scan network   / search   Esc clear filter
+    1-6 views   S scan network   / search   Ctrl K command palette
+    Space pause live view   ? help   Esc clear flow/filter/selection
 ";
 
 struct Cli {
@@ -242,6 +243,21 @@ fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
     }
 }
 
+fn run_demo_json() -> i32 {
+    let backend = PreviewBackend::new();
+    let snap = backend.snapshot();
+    match serde_json::to_string_pretty(&snap) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("networkpanda: failed to encode report: {e}");
+            1
+        }
+    }
+}
+
 fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
     let backend = match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
         Ok(b) => b,
@@ -288,8 +304,9 @@ fn main() {
         std::process::exit(run_scan_only(&cli));
     }
 
-    let headless_json =
-        cli.json && (cli.replay.is_some() || cli.seconds.is_some()) && cli.screenshot.is_none();
+    let headless_json = cli.json
+        && (cli.replay.is_some() || cli.seconds.is_some() || cli.demo)
+        && cli.screenshot.is_none();
     if headless_json {
         if let Some(path) = cli.replay.clone() {
             std::process::exit(run_replay_json(&cli, path));
@@ -297,12 +314,14 @@ fn main() {
         if let Some(secs) = cli.seconds {
             std::process::exit(run_live_json(&cli, secs));
         }
+        std::process::exit(run_demo_json());
     }
-    if cli.json && cli.replay.is_none() && cli.seconds.is_none() {
-        eprintln!("networkpanda: --json needs --replay FILE, --scan-only or --seconds N");
+    if cli.json && cli.replay.is_none() && cli.seconds.is_none() && !cli.demo {
+        eprintln!("networkpanda: --json needs --replay FILE, --scan-only, --demo or --seconds N");
         std::process::exit(2);
     }
 
+    let mut startup_notice: Option<String> = None;
     let backend: Box<dyn Backend> = if cli.demo {
         Box::new(PreviewBackend::new())
     } else if let Some(path) = cli.replay.clone() {
@@ -322,6 +341,9 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("networkpanda: {e} — falling back to demo mode");
+                startup_notice = Some(format!(
+                    "Live capture unavailable: {e}. Showing the simulated demo network."
+                ));
                 Box::new(PreviewBackend::new())
             }
         }
@@ -333,6 +355,7 @@ fn main() {
         screenshot_delay_ms: cli.delay_ms,
         initial_device: cli.device,
         initial_query: cli.query,
+        startup_notice,
     };
     if let Err(e) = gui::run_gui(backend, options) {
         eprintln!("networkpanda: GUI failed: {e}");

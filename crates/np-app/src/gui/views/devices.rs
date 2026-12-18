@@ -1,7 +1,52 @@
 use crate::gui::views::{search_box, status_dot};
-use crate::gui::{theme, widgets as w, UiState};
-use eframe::egui::{self, Align, Align2, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
+use crate::gui::{theme, widgets as w, DeviceSort, UiState, View};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2,
+};
 use np_core::model::{RiskLevel, Snapshot};
+
+fn device_action_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    id: &str,
+    primary: bool,
+    accent: Color32,
+) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let hovered = resp.hovered();
+    let (fill, border, text) = if primary {
+        if hovered {
+            (accent, accent, theme::DEEP)
+        } else {
+            (theme::alpha(accent, 210), accent, theme::DEEP)
+        }
+    } else if hovered {
+        (theme::RAISED, theme::alpha(accent, 180), accent)
+    } else {
+        (theme::PANEL2, theme::BORDER, accent)
+    };
+    painter.rect_filled(rect, CornerRadius::same(2), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        w::fit_text(painter, label, &theme::sans_md(11.0), rect.width() - 8.0),
+        theme::sans_md(11.0),
+        text,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
 
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
     let painter = ui.painter().with_clip_rect(rect);
@@ -35,6 +80,8 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             hay.push(' ');
             hay.push_str(&d.display_name);
             hay.push(' ');
+            hay.push_str(&state.profile.custom_name(d.ip).unwrap_or(""));
+            hay.push(' ');
             if let Some(h) = &d.hostname {
                 hay.push_str(h);
                 hay.push(' ');
@@ -61,12 +108,24 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         })
         .collect();
     filtered.sort_by(|a, b| {
-        b.risk
-            .partial_cmp(&a.risk)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        let primary = match state.device_sort {
+            DeviceSort::Risk => b
+                .risk
+                .partial_cmp(&a.risk)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            DeviceSort::Traffic => (b.down_mbps + b.up_mbps)
+                .partial_cmp(&(a.down_mbps + a.up_mbps))
+                .unwrap_or(std::cmp::Ordering::Equal),
+            DeviceSort::Name => state
+                .device_label(a)
+                .to_ascii_lowercase()
+                .cmp(&state.device_label(b).to_ascii_lowercase()),
+            DeviceSort::Ip => a.ip.cmp(&b.ip),
+        };
+        primary
             .then_with(|| {
-                (b.down_mbps + b.up_mbps)
-                    .partial_cmp(&(a.down_mbps + a.up_mbps))
+                b.risk
+                    .partial_cmp(&a.risk)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .then_with(|| a.ip.cmp(&b.ip))
@@ -142,7 +201,50 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             state.device_filter = v;
         }
 
-        let list_top = l_content.top() + 62.0;
+        // Compact sort selector.
+        let sort_rect = Rect::from_min_size(
+            Pos2::new(l_content.left(), l_content.top() + 59.0),
+            Vec2::new(l_content.width(), 22.0),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(sort_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new("SORT")
+                        .font(theme::sans_md(9.5))
+                        .color(theme::FAINT),
+                );
+                for sort in [
+                    DeviceSort::Risk,
+                    DeviceSort::Traffic,
+                    DeviceSort::Name,
+                    DeviceSort::Ip,
+                ] {
+                    let active = state.device_sort == sort;
+                    let col = if active { theme::CYAN } else { theme::DIM };
+                    let btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(sort.label())
+                                .font(if active {
+                                    theme::sans_sb(10.5)
+                                } else {
+                                    theme::sans_md(10.5)
+                                })
+                                .color(col),
+                        )
+                        .frame(false),
+                    );
+                    if btn.clicked() {
+                        state.device_sort = sort;
+                    }
+                }
+            },
+        );
+
+        let list_top = l_content.top() + 86.0;
         let list_rect = Rect::from_min_max(Pos2::new(l_content.left(), list_top), l_content.max);
         if list_rect.height() > 20.0 {
             if filtered.is_empty() {
@@ -228,11 +330,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                         false,
                                         None,
                                     );
-                                    let name = if d.display_name.is_empty() {
-                                        d.ip.to_string()
-                                    } else {
-                                        d.display_name.clone()
-                                    };
+                                    let name = state.device_label(d);
                                     let name_max = (chip_x - row.left() - 24.0).max(30.0);
                                     list_painter.text(
                                         Pos2::new(row.left() + 23.0, row.top() + 8.0),
@@ -359,11 +457,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let right = d_content.right();
 
     // Identity block
-    let title = if d.display_name.is_empty() {
-        d.ip.to_string()
-    } else {
-        d.display_name.clone()
-    };
+    let title = state.device_label(d);
     let risk_block_w = 156.0;
     let name_max = (d_content.width() - risk_block_w - 14.0).max(60.0);
     painter.text(
@@ -531,8 +625,52 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         cx += cw + 22.0;
     }
 
+    // Quick actions.
+    let ctx = ui.ctx().clone();
+    let action_y = top + 108.0;
+    let rename_rect = Rect::from_min_size(Pos2::new(left, action_y), Vec2::new(68.0, 24.0));
+    let flows_rect = Rect::from_min_size(Pos2::new(left + 74.0, action_y), Vec2::new(88.0, 24.0));
+    let copy_rect = Rect::from_min_size(Pos2::new(left + 168.0, action_y), Vec2::new(66.0, 24.0));
+    if device_action_button(
+        ui,
+        &painter,
+        rename_rect,
+        "Rename",
+        "dev-rename",
+        false,
+        theme::CYAN,
+    ) {
+        state.start_rename(d.ip, title.clone());
+    }
+    if device_action_button(
+        ui,
+        &painter,
+        flows_rect,
+        "Open flows",
+        "dev-open-flows",
+        false,
+        theme::CYAN,
+    ) {
+        state.selected_flow = None;
+        state.traffic_class = None;
+        state.traffic_scope = crate::gui::TrafficScope::All;
+        state.traffic_search = d.ip.to_string();
+        state.view = View::Traffic;
+    }
+    if device_action_button(
+        ui,
+        &painter,
+        copy_rect,
+        "Copy IP",
+        "dev-copy-ip",
+        false,
+        theme::CYAN,
+    ) {
+        state.copy_text(&ctx, "Device IP", d.ip.to_string());
+    }
+
     // Active finding strip (if any)
-    let mut y = top + 116.0;
+    let mut y = top + 140.0;
     let has_finding = !d.finding_ids.is_empty()
         || d.top_finding
             .as_deref()
@@ -575,18 +713,39 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Some(78.0),
         );
         let msg = d.top_finding.clone().unwrap_or_default();
+        let msg_max = (strip.width() - chip_w - 78.0).max(40.0);
         painter.text(
             Pos2::new(strip.left() + chip_w + 32.0, strip.center().y),
             Align2::LEFT_CENTER,
-            w::fit_text(
-                &painter,
-                &msg,
-                &theme::sans_md(11.5),
-                strip.width() - chip_w - 44.0,
-            ),
+            w::fit_text(&painter, &msg, &theme::sans_md(11.5), msg_max),
             theme::sans_md(11.5),
             theme::TEXT,
         );
+        if let Some(sf) = sev_finding {
+            let open_txt = "Open finding >";
+            let of_w = w::measure(&painter, open_txt, &theme::sans_md(10.5));
+            painter.text(
+                Pos2::new(strip.right() - 10.0, strip.center().y),
+                Align2::RIGHT_CENTER,
+                open_txt,
+                theme::sans_md(10.5),
+                sev_col,
+            );
+            let sresp = ui.interact(
+                strip,
+                ui.scope_id().with("dev-open-finding"),
+                Sense::click(),
+            );
+            if sresp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if sresp.clicked() {
+                let id = sf.id.clone();
+                let muted = state.finding_muted(&id);
+                state.open_finding(id, muted);
+            }
+            let _ = of_w;
+        }
         y += 34.0;
     }
 
@@ -701,6 +860,16 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     Pos2::new(left, rows_top + idx as f32 * row_h),
                     Vec2::new(d_content.width(), row_h),
                 );
+                let fresp =
+                    ui.interact(row, ui.scope_id().with(("dev-flow", f.id)), Sense::click());
+                if fresp.hovered() {
+                    painter.rect_filled(
+                        row,
+                        egui::CornerRadius::ZERO,
+                        theme::alpha(theme::DEEP, 170),
+                    );
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 painter.line_segment(
                     [
                         Pos2::new(row.left(), row.bottom() - 0.5),
@@ -742,6 +911,9 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     theme::sans(11.0),
                     theme::DIM,
                 );
+                if fresp.clicked() {
+                    state.inspect_flow(f.id);
+                }
             }
             if flows.len() > max_rows && max_rows > 0 {
                 let more = format!("+{} more in Traffic", flows.len() - max_rows);

@@ -16,6 +16,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         &painter,
         Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)),
         snap,
+        state,
     );
 
     let main_top = area.top() + vitals_h + 14.0;
@@ -75,7 +76,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     draw_actions_section(ui, &painter, r_rect, snap, state);
 }
 
-fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
+fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiState) {
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
         Stroke::new(1.0, theme::BORDER),
@@ -93,33 +94,62 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
     let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
     let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
+    let muted = snap
+        .findings
+        .iter()
+        .filter(|f| state.finding_muted(&f.id))
+        .count();
+    let active: Vec<&Finding> = snap
+        .findings
+        .iter()
+        .filter(|f| !state.finding_muted(&f.id))
+        .collect();
+    let high_active = active
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.severity,
+                np_core::model::Severity::High | np_core::model::Severity::Critical
+            )
+        })
+        .count();
+    let active_count = active.len();
+    let mute_note = if muted > 0 {
+        format!(" · {muted} muted")
+    } else {
+        String::new()
+    };
 
-    let (verdict, verdict_col, verdict_detail) = if t.risk_critical > 0 || t.findings_high > 0 {
+    let (verdict, verdict_col, verdict_detail) = if t.risk_critical > 0 || high_active > 0 {
         (
             "Act now",
             theme::RED,
             format!(
-                "{} critical · {} high findings",
-                t.risk_critical, t.findings_high
+                "{} critical · {} high findings{}",
+                t.risk_critical, high_active, mute_note
             ),
         )
-    } else if flagged > 0 || t.findings_total > 0 {
+    } else if flagged > 0 || active_count > 0 {
         (
             "Check",
             theme::AMBER,
             format!(
-                "{} suspicious · {} findings",
-                t.risk_suspicious, t.findings_total
+                "{} suspicious · {} findings{}",
+                t.risk_suspicious, active_count, mute_note
             ),
         )
     } else if t.risk_watch > 0 {
         (
             "Watch",
             theme::CYAN,
-            format!("{} devices to glance at", t.risk_watch),
+            format!("{} devices to glance at{}", t.risk_watch, mute_note),
         )
     } else {
-        ("All clear", theme::LIME, "No active findings".to_owned())
+        (
+            "All clear",
+            theme::LIME,
+            format!("No active findings{}", mute_note),
+        )
     };
 
     let widths = [0.21, 0.22, 0.21, 0.36];
@@ -396,11 +426,7 @@ fn draw_devices_section(
         let spark_w = if row.width() > 560.0 { 76.0 } else { 0.0 };
         let fixed = risk_w + up_w + down_w + spark_w + 34.0;
         let name_w = (row.width() - fixed).max(60.0);
-        let name = if d.display_name.is_empty() {
-            d.ip.to_string()
-        } else {
-            d.display_name.clone()
-        };
+        let name = state.device_label(d);
         let name_font = theme::sans_sb(12.0);
         let fitted = w::fit_text(painter, &name, &name_font, name_w * 0.62);
         let nw = w::measure(painter, &fitted, &name_font);
@@ -489,7 +515,16 @@ fn draw_findings_section(
     snap: &Snapshot,
     state: &mut UiState,
 ) {
-    let mut findings: Vec<&Finding> = snap.findings.iter().collect();
+    let muted_total = snap
+        .findings
+        .iter()
+        .filter(|f| state.finding_muted(&f.id))
+        .count();
+    let mut findings: Vec<&Finding> = snap
+        .findings
+        .iter()
+        .filter(|f| !state.finding_muted(&f.id))
+        .collect();
     findings.sort_by(|a, b| {
         b.severity.rank().cmp(&a.severity.rank()).then_with(|| {
             b.last_seen
@@ -497,15 +532,14 @@ fn draw_findings_section(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let attention_meta = if snap.resolved_findings.is_empty() {
-        format!("{} active", findings.len())
-    } else {
-        format!(
-            "{} active · {} resolved",
-            findings.len(),
-            snap.resolved_findings.len()
-        )
-    };
+    let mut meta_parts = vec![format!("{} active", findings.len())];
+    if muted_total > 0 {
+        meta_parts.push(format!("{muted_total} muted"));
+    }
+    if !snap.resolved_findings.is_empty() {
+        meta_parts.push(format!("{} resolved", snap.resolved_findings.len()));
+    }
+    let attention_meta = meta_parts.join(" · ");
     let content = section_header(painter, rect, "Needs attention", &attention_meta);
     if content.height() < 25.0 {
         return;
@@ -520,7 +554,9 @@ fn draw_findings_section(
             theme::sans_sb(12.5),
             theme::TEXT,
         );
-        let empty_line = if snap.resolved_findings.is_empty() {
+        let empty_line = if muted_total > 0 && !snap.findings.is_empty() {
+            format!("{muted_total} finding(s) muted — review or unmute them in Threats.")
+        } else if snap.resolved_findings.is_empty() {
             "Devices look normal. Scan again to refresh discovery.".to_owned()
         } else {
             format!(
@@ -592,10 +628,15 @@ fn draw_findings_section(
             theme::sans_sb(12.0),
             theme::TEXT,
         );
-        let detail = if f.device_name.is_empty() {
+        let dev_name = f
+            .device_ip
+            .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip))
+            .map(|d| state.device_label(d))
+            .unwrap_or_else(|| f.device_name.clone());
+        let detail = if dev_name.is_empty() {
             f.detail.clone()
         } else {
-            format!("{} · {}", f.device_name, f.detail)
+            format!("{} · {}", dev_name, f.detail)
         };
         let lines = w::wrap_two_lines(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
         for (li, line) in lines.iter().enumerate() {
@@ -617,11 +658,8 @@ fn draw_findings_section(
             );
         }
         if resp.clicked() {
-            if let Some(ip) = f.device_ip {
-                state.inspect(ip);
-            } else {
-                state.view = View::Threats;
-            }
+            state.selected_finding = Some(f.id.clone());
+            state.view = View::Threats;
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
