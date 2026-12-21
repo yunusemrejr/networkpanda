@@ -1232,24 +1232,63 @@ static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
         blen = be ? np_be32(hdr + 4) : np_le32(hdr + 4);
         if (hdr[0] == 0x0a && hdr[1] == 0x0d && hdr[2] == 0x0d &&
             hdr[3] == 0x0a) {
-            /* Section Header Block: its Byte-Order Magic (block offset 8)
-             * fixes this section's byte order before any field is decoded. */
+            /* Section Header Block: read its Byte-Order Magic sequentially
+             * (nonseekable pipes included) before decoding any field, consume
+             * the rest of the block, then continue with the next block. */
             uint8_t bom[4];
-            off_t pos = lseek(fd, 0, SEEK_CUR);
-            ssize_t pr = pos >= 0 ? pread(fd, bom, sizeof(bom), pos) : -1;
-            if (pr == (ssize_t)sizeof(bom)) {
-                if (bom[0] == 0x4d && bom[1] == 0x3c && bom[2] == 0x2b &&
-                    bom[3] == 0x1a)
-                    be = 0;
-                else if (bom[0] == 0x1a && bom[1] == 0x2b && bom[2] == 0x3c &&
-                         bom[3] == 0x4d)
-                    be = 1;
-                else {
-                    free(buf);
-                    return NP_ERR_FORMAT;
-                }
-                blen = be ? np_be32(hdr + 4) : np_le32(hdr + 4);
+            uint8_t *rest;
+            uint32_t rlen, i;
+            if (np_read_exact(fd, bom, sizeof(bom), &got) != 0) {
+                free(buf);
+                return NP_ERR_READ;
             }
+            if (got < sizeof(bom)) {
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            if (bom[0] == 0x4d && bom[1] == 0x3c && bom[2] == 0x2b &&
+                bom[3] == 0x1a)
+                be = 0;
+            else if (bom[0] == 0x1a && bom[1] == 0x2b && bom[2] == 0x3c &&
+                     bom[3] == 0x4d)
+                be = 1;
+            else {
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            blen = be ? np_be32(hdr + 4) : np_le32(hdr + 4);
+            if (blen < 28u || (blen & 3u) != 0u || blen > (16u << 20)) {
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            rlen = blen - 12u; /* bytes after type+length+BOM already read */
+            rest = (uint8_t *)malloc(rlen ? rlen : 1u);
+            if (!rest) {
+                free(buf);
+                return NP_ERR_NOMEM;
+            }
+            if (rlen > 0u &&
+                np_read_exact(fd, rest, rlen, &got) != 0) {
+                free(rest);
+                free(buf);
+                return NP_ERR_READ;
+            }
+            if (rlen > 0u && got < rlen) {
+                free(rest);
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            if ((be ? np_be32(rest + rlen - 4u) : np_le32(rest + rlen - 4u)) !=
+                blen) {
+                free(rest);
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            for (i = 0; i < 32u; i++)
+                memset(&ifaces[i], 0, sizeof(ifaces[i]));
+            iface_count = 0u;
+            free(rest);
+            continue;
         }
         if (blen < 12u || (blen & 3u) != 0u || blen > (16u << 20)) {
             free(buf);
@@ -1372,24 +1411,6 @@ static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
             if (cb(&pkt, user) != 0) {
                 free(buf);
                 return delivered;
-            }
-        } else if (btype == 0x0A0D0D0Au) {
-            /* Section Header Block: a new section resets the interface table and
-             * may flip the file's byte order. */
-            if (blen < 28u || clen < 8u) {
-                free(buf);
-                return NP_ERR_FORMAT;
-            }
-            iface_count = 0u;
-            if (buf[0] == 0x4d && buf[1] == 0x3c && buf[2] == 0x2b &&
-                buf[3] == 0x1a)
-                be = 0;
-            else if (buf[0] == 0x1a && buf[1] == 0x2b && buf[2] == 0x3c &&
-                     buf[3] == 0x4d)
-                be = 1;
-            else {
-                free(buf);
-                return NP_ERR_FORMAT;
             }
         } else {
             /* Name Resolution, Interface Statistics and custom blocks are skipped. */
