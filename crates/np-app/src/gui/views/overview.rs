@@ -1,7 +1,8 @@
 use crate::gui::views::status_dot;
 use crate::gui::{theme, widgets as w, UiState, View};
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use np_core::model::{Device, Finding, Snapshot};
+use np_core::model::{Device, Finding, Snapshot, Totals};
+use eframe::egui::Color32;
 
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
     let painter = ui.painter().with_clip_rect(rect);
@@ -76,6 +77,89 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     draw_actions_section(ui, &painter, r_rect, snap, state);
 }
 
+fn count_severities(
+    snap: &Snapshot,
+    state: &UiState,
+) -> (usize, usize, usize, usize) {
+    let mut muted = 0usize;
+    let mut crit_active = 0usize;
+    let mut high_active = 0usize;
+    let mut active_count = 0usize;
+    for f in &snap.findings {
+        if state.finding_muted(&f.id) {
+            muted += 1;
+            continue;
+        }
+        active_count += 1;
+        match f.severity {
+            np_core::model::Severity::Critical => crit_active += 1,
+            np_core::model::Severity::High => high_active += 1,
+            _ => {}
+        }
+    }
+    (crit_active, high_active, active_count, muted)
+}
+
+fn verdict_for(
+    t: &Totals,
+    crit_active: usize,
+    high_active: usize,
+    active_count: usize,
+    mute_note: &str,
+) -> (String, Color32, String) {
+    let flagged = t.risk_critical + t.risk_suspicious;
+    let findings_word = if active_count == 1 { "finding" } else { "findings" };
+    let dev_word = if t.risk_watch == 1 { "device" } else { "devices" };
+    if crit_active > 0 || high_active > 0 {
+        let mut parts: Vec<String> = Vec::new();
+        if crit_active > 0 {
+            let w = if crit_active == 1 { "critical finding" } else { "critical findings" };
+            parts.push(format!("{crit_active} {w}"));
+        }
+        if high_active > 0 {
+            let w = if high_active == 1 { "high finding" } else { "high findings" };
+            parts.push(format!("{high_active} {w}"));
+        }
+        (
+            "Act now".to_owned(),
+            theme::RED,
+            format!("{}{mute_note}", parts.join(" · ")),
+        )
+    } else if t.risk_critical > 0 {
+        (
+            "Act now".to_owned(),
+            theme::RED,
+            format!("critical device risk{mute_note}"),
+        )
+    } else if flagged > 0 || active_count > 0 {
+        let mut parts: Vec<String> = Vec::new();
+        if t.risk_suspicious > 0 {
+            let w = if t.risk_suspicious == 1 { "suspicious device" } else { "suspicious devices" };
+            parts.push(format!("{} {w}", t.risk_suspicious));
+        }
+        if active_count > 0 {
+            parts.push(format!("{} {findings_word}", active_count));
+        }
+        (
+            "Check".to_owned(),
+            theme::AMBER,
+            format!("{}{mute_note}", parts.join(" · ")),
+        )
+    } else if t.risk_watch > 0 {
+        (
+            "Watch".to_owned(),
+            theme::CYAN,
+            format!("{} {dev_word} to glance at{mute_note}", t.risk_watch),
+        )
+    } else {
+        (
+            "All clear".to_owned(),
+            theme::LIME,
+            format!("No active findings{mute_note}"),
+        )
+    }
+}
+
 fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiState) {
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
@@ -94,63 +178,23 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
     let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
     let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
     let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
-    let muted = snap
-        .findings
-        .iter()
-        .filter(|f| state.finding_muted(&f.id))
-        .count();
-    let active: Vec<&Finding> = snap
-        .findings
-        .iter()
-        .filter(|f| !state.finding_muted(&f.id))
-        .collect();
-    let high_active = active
-        .iter()
-        .filter(|f| {
-            matches!(
-                f.severity,
-                np_core::model::Severity::High | np_core::model::Severity::Critical
-            )
-        })
-        .count();
-    let active_count = active.len();
-    let mute_note = if muted > 0 {
-        format!(" · {muted} muted")
+    let (crit_active, high_active, active_count, muted) =
+        count_severities(snap, state);
+    let mute_note = if muted == 1 {
+        " · 1 muted finding".to_owned()
+    } else if muted > 1 {
+        format!(" · {muted} muted findings")
     } else {
         String::new()
     };
 
-    let (verdict, verdict_col, verdict_detail) = if t.risk_critical > 0 || high_active > 0 {
-        (
-            "Act now",
-            theme::RED,
-            format!(
-                "{} critical · {} high findings{}",
-                t.risk_critical, high_active, mute_note
-            ),
-        )
-    } else if flagged > 0 || active_count > 0 {
-        (
-            "Check",
-            theme::AMBER,
-            format!(
-                "{} suspicious · {} findings{}",
-                t.risk_suspicious, active_count, mute_note
-            ),
-        )
-    } else if t.risk_watch > 0 {
-        (
-            "Watch",
-            theme::CYAN,
-            format!("{} devices to glance at{}", t.risk_watch, mute_note),
-        )
-    } else {
-        (
-            "All clear",
-            theme::LIME,
-            format!("No active findings{}", mute_note),
-        )
-    };
+    let (verdict, verdict_col, verdict_detail) = verdict_for(
+        t,
+        crit_active,
+        high_active,
+        active_count,
+        &mute_note,
+    );
 
     let widths = [0.21, 0.22, 0.21, 0.36];
     let mut x = rect.left() + 4.0;
@@ -188,7 +232,12 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
                     Align2::LEFT_CENTER,
                     w::fit_text(
                         painter,
-                        &format!("{} online · {} flagged", t.online, flagged),
+                        &format!(
+                            "{} online · {} flagged {}",
+                            t.online,
+                            flagged,
+                            if flagged == 1 { "device" } else { "devices" }
+                        ),
                         &theme::sans(11.0),
                         cw - 14.0,
                     ),
@@ -257,7 +306,7 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
                 painter.text(
                     Pos2::new(x, cy + 1.0),
                     Align2::LEFT_CENTER,
-                    w::fit_text(painter, verdict, &theme::display(25.0), cw - 12.0),
+                    w::fit_text(painter, &verdict, &theme::display(25.0), cw - 12.0),
                     theme::display(25.0),
                     verdict_col,
                 );
@@ -804,5 +853,143 @@ fn capitalize(s: &str) -> String {
     match chars.next() {
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use np_core::model::Totals;
+
+    fn totals(risk_critical: usize, risk_suspicious: usize, risk_watch: usize) -> Totals {
+        Totals {
+            risk_critical,
+            risk_suspicious,
+            risk_watch,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn verdict_counts_active_critical_and_high_separately() {
+        let t = totals(0, 0, 0);
+        let (label, _c, detail) = verdict_for(&t, 1, 2, 3, "");
+        assert_eq!(label, "Act now");
+        assert!(detail.contains("1 critical finding · 2 high findings"), "{detail}");
+    }
+
+    #[test]
+    fn verdict_device_risk_without_active_critical_explains_urgency() {
+        let t = totals(1, 0, 0);
+        let (label, _c, detail) = verdict_for(&t, 0, 0, 0, "");
+        assert_eq!(label, "Act now");
+        assert!(detail.contains("critical device risk"), "{detail}");
+    }
+
+    #[test]
+    fn verdict_all_muted_critical_with_device_risk_still_act_now() {
+        let t = totals(1, 0, 0);
+        let (label, _c, detail) = verdict_for(&t, 0, 0, 0, " · 2 muted");
+        assert_eq!(label, "Act now");
+        assert!(detail.contains("muted"), "{detail}");
+    }
+
+    #[test]
+    fn verdict_medium_only_shows_check_with_counts() {
+        let t = totals(0, 1, 2);
+        let (label, _c, detail) = verdict_for(&t, 0, 0, 1, "");
+        assert_eq!(label, "Check");
+        assert!(detail.contains("1 suspicious device · 1 finding"), "{detail}");
+    }
+
+    #[test]
+    fn verdict_watch_and_all_clear() {
+        let t = totals(0, 0, 3);
+        let (label, _c, _d) = verdict_for(&t, 0, 0, 0, "");
+        assert_eq!(label, "Watch");
+        let t2 = totals(0, 0, 0);
+        let (label2, _c2, d2) = verdict_for(&t2, 0, 0, 0, "");
+        assert_eq!(label2, "All clear");
+        assert!(d2.contains("No active findings"));
+    }
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+    use np_core::model::Totals;
+
+    fn totals(risk_critical: usize, risk_suspicious: usize, risk_watch: usize) -> Totals {
+        Totals { risk_critical, risk_suspicious, risk_watch, ..Default::default() }
+    }
+
+    #[test]
+    fn combined_device_risk_with_medium_findings_precedence() {
+        let t = totals(1, 0, 0);
+        let (label, _c, detail) = verdict_for(&t, 0, 0, 2, "");
+        assert_eq!(label, "Act now");
+        assert!(detail.contains("critical device risk"), "{detail}");
+        assert!(!detail.contains("finding"), "{detail}");
+    }
+
+    #[test]
+    fn muted_singular_and_plural_notes() {
+        let t = totals(0, 0, 0);
+        let (l, _c, d) = verdict_for(&t, 0, 1, 1, " · 1 muted finding");
+        assert_eq!(l, "Act now");
+        assert!(d.contains("1 muted finding"), "{d}");
+        let t2 = totals(0, 1, 0);
+        let (l2, _c2, d2) = verdict_for(&t2, 0, 0, 0, " · 2 muted findings");
+        assert_eq!(l2, "Check");
+        assert!(d2.contains("1 suspicious device · 2 muted findings"), "{d2}");
+        let t3 = totals(0, 0, 0);
+        let (l3, _c3, d3) = verdict_for(&t3, 0, 0, 0, " · 2 muted findings");
+        assert_eq!(l3, "All clear");
+        assert!(d3.contains("No active findings · 2 muted findings"), "{d3}");
+    }
+
+    #[test]
+    fn zero_counts_omit_wording_noise() {
+        let t = totals(0, 0, 0);
+        let (l, _c, d) = verdict_for(&t, 0, 2, 2, "");
+        assert_eq!(l, "Act now");
+        assert!(!d.contains("0 critical"), "{d}");
+        assert_eq!(d.as_str(), "2 high findings");
+        let t2 = totals(0, 0, 0);
+        let (l2, _c2, d2) = verdict_for(&t2, 0, 0, 1, "");
+        assert_eq!(l2, "Check");
+        assert!(!d2.contains("0 suspicious"), "{d2}");
+        assert_eq!(d2.as_str(), "1 finding");
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+    use np_core::model::{Finding, Severity, Snapshot};
+
+    fn finding(id: &str, sev: Severity) -> Finding {
+        Finding { id: id.to_owned(), severity: sev, ..Default::default() }
+    }
+
+    #[test]
+    fn count_severities_mixed_active_and_muted() {
+        let snap = Snapshot {
+            findings: vec![
+                finding("a", Severity::Critical),
+                finding("b", Severity::High),
+                finding("c", Severity::Medium),
+                finding("d", Severity::Low),
+                finding("e", Severity::Critical),
+            ],
+            ..Default::default()
+        };
+        let mut state = UiState::default();
+        state.profile.set_finding_muted("e", true);
+        let (crit, high, active, muted) = count_severities(&snap, &state);
+        assert_eq!((crit, high, active, muted), (1, 1, 4, 1));
+        let state2 = UiState::default();
+        let (c2, h2, a2, m2) = count_severities(&snap, &state2);
+        assert_eq!((c2, h2, a2, m2), (2, 1, 5, 0));
     }
 }
