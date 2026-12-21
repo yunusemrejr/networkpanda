@@ -1230,6 +1230,27 @@ static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
         }
         btype = be ? np_be32(hdr) : np_le32(hdr);
         blen = be ? np_be32(hdr + 4) : np_le32(hdr + 4);
+        if (hdr[0] == 0x0a && hdr[1] == 0x0d && hdr[2] == 0x0d &&
+            hdr[3] == 0x0a) {
+            /* Section Header Block: its Byte-Order Magic (block offset 8)
+             * fixes this section's byte order before any field is decoded. */
+            uint8_t bom[4];
+            off_t pos = lseek(fd, 0, SEEK_CUR);
+            ssize_t pr = pos >= 0 ? pread(fd, bom, sizeof(bom), pos) : -1;
+            if (pr == (ssize_t)sizeof(bom)) {
+                if (bom[0] == 0x4d && bom[1] == 0x3c && bom[2] == 0x2b &&
+                    bom[3] == 0x1a)
+                    be = 0;
+                else if (bom[0] == 0x1a && bom[1] == 0x2b && bom[2] == 0x3c &&
+                         bom[3] == 0x4d)
+                    be = 1;
+                else {
+                    free(buf);
+                    return NP_ERR_FORMAT;
+                }
+                blen = be ? np_be32(hdr + 4) : np_le32(hdr + 4);
+            }
+        }
         if (blen < 12u || (blen & 3u) != 0u || blen > (16u << 20)) {
             free(buf);
             return NP_ERR_FORMAT;

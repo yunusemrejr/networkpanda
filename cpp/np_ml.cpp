@@ -24,13 +24,13 @@
 #include <thread>
 #include <vector>
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) && defined(__GNUC__)
 #include <immintrin.h>
 #endif
 
 /* Runtime AVX2 detection so one portable binary serves AVX2 and scalar hosts. */
 static bool avx2_supported(void) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) && defined(__GNUC__)
     static const bool cached = __builtin_cpu_supports("avx2") ? true : false;
     return cached;
 #else
@@ -40,7 +40,7 @@ static bool avx2_supported(void) {
 
 int np_ml_avx2_supported(void) { return avx2_supported() ? 1 : 0; }
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) && defined(__GNUC__)
 #define NP_AVX2_TARGET __attribute__((target("avx2")))
 #else
 #define NP_AVX2_TARGET
@@ -502,6 +502,7 @@ static inline int argmax_f(const float* p, int n) {
     return best;
 }
 
+#if defined(__x86_64__) && defined(__GNUC__)
 /* Evaluate the forest for 8 samples in parallel using fixed-depth packed heap
  * trees and AVX2 gathers (2 gathers/level: packed node, feature value).
  * Compiled for AVX2 via target attribute; dispatched only on AVX2 hosts. */
@@ -644,6 +645,21 @@ static void forest_predict_batch16(const RandomForest& rf, const float* Xbuf, fl
         }
     }
 }
+
+#endif /* x86 SIMD kernels */
+
+
+#if !(defined(__x86_64__) && defined(__GNUC__))
+/* Portable stubs: scalar fallback lanes so non-x86 builds link the dispatch. */
+static void forest_predict_batch8(const RandomForest& rf, const float* Xbuf, float* out) {
+    for (int lane = 0; lane < 8; ++lane)
+        forest_predict_probs(rf, Xbuf + (size_t)lane * (size_t)rf.D, out + (size_t)lane * (size_t)rf.C);
+}
+static void forest_predict_batch16(const RandomForest& rf, const float* Xbuf, float* out) {
+    for (int lane = 0; lane < 16; ++lane)
+        forest_predict_probs(rf, Xbuf + (size_t)lane * (size_t)rf.D, out + (size_t)lane * (size_t)rf.C);
+}
+#endif
 
 /* --------------------------------- flow ML -------------------------------- */
 

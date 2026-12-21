@@ -770,6 +770,11 @@ impl eframe::App for App {
             }
             self.snap = snap;
             self.last_fetch = now;
+        } else if self.state.paused {
+            /* While paused the snapshot is frozen for inspection, but scan
+             * liveness must still reach the UI so controls and headers do not
+             * show a stale scanning state. */
+            self.snap.scan.running = self.backend.scan_busy_signal();
         }
         self.validate_selection();
         self.handle_keys(&ctx);
