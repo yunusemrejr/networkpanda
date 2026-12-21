@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const CLASSES: [&str; 14] = [
+const LEGACY_CLASSES: [&str; 14] = [
     "web",
     "http",
     "dns",
@@ -25,8 +25,22 @@ const CLASSES: [&str; 14] = [
     "email",
 ];
 
+/// Demo class labels line up with the native C++ ABI order (unknown = 0,
+/// web = 1 ... email = 14), so demo class ids match live analysis.
 fn class_id(label: &str) -> usize {
-    CLASSES.iter().position(|c| *c == label).unwrap_or(0)
+    LEGACY_CLASSES
+        .iter()
+        .position(|c| *c == label)
+        .map(|i| i + 1)
+        .unwrap_or(0)
+}
+
+fn legacy_label(id: usize) -> &'static str {
+    if id >= 1 && id <= LEGACY_CLASSES.len() {
+        LEGACY_CLASSES[id - 1]
+    } else {
+        "unknown"
+    }
 }
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
@@ -1123,6 +1137,12 @@ impl PreviewBackend {
 }
 
 impl Backend for PreviewBackend {
+    fn scan_busy_signal(&self) -> bool {
+        let elapsed = self.elapsed();
+        let guard = self.scan_started.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(*guard, Some(s) if elapsed - s < 4.2)
+    }
+
     fn snapshot(&self) -> Snapshot {
         let elapsed = self.elapsed();
         let now = self.base_unix + elapsed;
@@ -1461,10 +1481,9 @@ impl Backend for PreviewBackend {
             entry.2 += *rate;
         }
         for f in &flows {
-            if let Some(label) = CLASSES.get(f.class_id) {
-                let entry = class_map.entry(label).or_insert((0, 0, 0.0));
-                entry.0 += f.bytes;
-            }
+            let label = legacy_label(f.class_id);
+            let entry = class_map.entry(label).or_insert((0, 0, 0.0));
+            entry.0 += f.bytes;
         }
         let mut class_totals: Vec<ClassTotal> = class_map
             .into_iter()

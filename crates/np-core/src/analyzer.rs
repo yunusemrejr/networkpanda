@@ -784,7 +784,9 @@ pub struct Analyzer {
 impl Analyzer {
     pub fn new(ctx: NetworkContext, replay: bool, seed: u32) -> Self {
         let now = wall_unix();
-        let ml = MlEngine::new(seed).unwrap_or_else(|| MlEngine::new(1).expect("ml engine alloc"));
+        let ml = MlEngine::new(seed)
+            .or_else(|| MlEngine::new(1))
+            .unwrap_or_else(MlEngine::null);
         let mut a = Self {
             ctx,
             replay,
@@ -1038,12 +1040,11 @@ impl Analyzer {
                     dev.add_service("rtsp");
                 }
             }
-            ffi::NP_APP_HTTP_SERVER => {
-                if self.ctx.is_lan_ip(src) {
+            ffi::NP_APP_HTTP_SERVER
+                if self.ctx.is_lan_ip(src) => {
                     let dev = self.ensure_device(src, ts, "traffic");
                     dev.add_service("http");
                 }
-            }
             _ => {}
         }
     }
@@ -1106,9 +1107,11 @@ impl Analyzer {
         self.packets_seen = self.packets_seen.saturating_add(1);
         self.bytes_seen = self.bytes_seen.saturating_add(wire);
 
-        if pkt.eth_type == 0x0806 && pkt.arp_op == 2 {
-            if let Some(sip) = pkt.src_v4() {
-                self.note_l2(sip, &pkt.src_mac, "arp", ts);
+        if pkt.eth_type == 0x0806 && pkt.arp_op != 0 {
+            if let Some(sip) = pkt.arp_src_v4() {
+                if self.ctx.is_lan_ip(sip) {
+                    self.note_l2(sip, &pkt.src_mac, "arp", ts);
+                }
             }
         }
 
@@ -1223,7 +1226,7 @@ impl Analyzer {
         let device_ip = self.flows.get(&key).map(|f| f.device_ip).unwrap_or(src);
 
         let classify_now = {
-            let flow = self.flows.get_mut(&key).expect("flow inserted above");
+            let flow = self.flows.get_mut(&key).expect("flow inserted above"); // invariant: inserted just above
             let from_initiator = src == flow.init_src_ip
                 && pkt.src_port == flow.init_src_port
                 && dst == flow.init_dst_ip
@@ -1336,11 +1339,10 @@ impl Analyzer {
                         }
                     }
                 }
-                ffi::NP_APP_SSH_BANNER => {
-                    if !pkt.app_data.is_empty() && flow.ssh_banner.is_none() {
+                ffi::NP_APP_SSH_BANNER
+                    if !pkt.app_data.is_empty() && flow.ssh_banner.is_none() => {
                         flow.ssh_banner = Some(trim_str(&pkt.app_data));
                     }
-                }
                 _ => {}
             }
             let sig = flow.app_sig();
@@ -1661,7 +1663,7 @@ impl Analyzer {
                 upload_ratio.clamp(0.0, 1.0),
                 (new_flows as f32 / 50.0).clamp(0.0, 100.0),
             ];
-            let dev = self.devices.get_mut(&ip).expect("device exists");
+            let dev = self.devices.get_mut(&ip).expect("device exists"); // invariant: ensure_device ran above
             if let Some(det) = dev.anomaly.as_mut() {
                 let score = det.update(&x);
                 dev.anomaly_score = score;
@@ -1720,7 +1722,7 @@ impl Analyzer {
                 }
             }
             {
-                let dev = self.devices.get(&ip).expect("device exists");
+                let dev = self.devices.get(&ip).expect("device exists"); // invariant: device set earlier in this tick
                 total_bytes = dev.bytes_down.saturating_add(dev.bytes_up);
                 up_bytes = dev.bytes_up;
                 packets = dev.packets;
@@ -2349,14 +2351,15 @@ impl Analyzer {
         drop(by_device);
         // Merge with existing findings, keeping a short grace period for resolved ones.
         let mut merged: HashMap<String, Finding> = HashMap::new();
-        let mut events_to_push: Vec<(
+        type FindingEvent = (
             f64,
             String,
             String,
             Severity,
             Option<Ipv4Addr>,
             Option<String>,
-        )> = Vec::new();
+        );
+        let mut events_to_push: Vec<FindingEvent> = Vec::new();
         for mut f in cand {
             let (first_seen, hits, existed, prev_severity) = match self.findings.get(&f.id) {
                 Some(old) => (
@@ -3019,9 +3022,9 @@ impl Analyzer {
             .map(|(_, b)| b.packets)
             .sum();
         let packet_rate = if now - self.capture_started_wall < 2.0 {
-            (self.packets_seen as f32 / age as f32) as f32
+            self.packets_seen as f32 / age as f32
         } else {
-            (gpackets as f32 / 2.0) as f32
+            gpackets as f32 / 2.0
         };
         let _ = self.dropped;
         let (down_now, up_now) = global_rates(&self.global_buckets, now, self.capture_started_wall);
@@ -3381,7 +3384,7 @@ mod tests {
             .expect("local device");
         assert!(dev.risk > 0.0);
         assert!(dev.risk_delta > 0.0, "risk delta should show the new bump");
-        assert!(dev.risk_history.len() >= 1);
+        assert!(!dev.risk_history.is_empty());
 
         // Let the 2-minute DNS window and the 45-second finding grace expire.
         let later = now + 200.0;
@@ -3510,6 +3513,80 @@ mod tests {
         );
     }
     #[test]
+    fn arp_traffic_discovers_sender_device_passively() {
+        let now = wall_unix();
+        let sender = Ipv4Addr::new(192, 168, 1, 77);
+        let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01];
+        let mac_str = mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+        for op in [1u8, 2] {
+            let mut a = Analyzer::new(ctx(), true, 1);
+            let mut p = Packet {
+                ts_ns: (now * 1e9) as u64,
+                caplen: 60,
+                wirelen: 60,
+                eth_type: 0x0806,
+                ip_version: 0,
+                l4_proto: 0,
+                arp_op: op,
+                src_mac: mac,
+                ..Default::default()
+            };
+            p.src_ip[..4].copy_from_slice(&sender.octets());
+            a.on_packet(&p);
+            let snap = a.snapshot();
+            let dev = snap
+                .devices
+                .iter()
+                .find(|d| d.ip == sender)
+                .unwrap_or_else(|| panic!("ARP op={op} must register the sender device"));
+            assert_eq!(dev.mac.as_deref(), Some(mac_str.as_str()));
+            assert!(
+                !snap.flows.iter().any(|f| f.src_ip == sender),
+                "ARP op={op} must not produce a flow"
+            );
+        }
+        // Non-ARP or zero op stays ignored.
+        {
+            let mut a = Analyzer::new(ctx(), true, 1);
+            let mut p = Packet {
+                ts_ns: (now * 1e9) as u64,
+                caplen: 60,
+                wirelen: 60,
+                eth_type: 0x0806,
+                ip_version: 0,
+                l4_proto: 0,
+                arp_op: 0,
+                src_mac: mac,
+                ..Default::default()
+            };
+            p.src_ip[..4].copy_from_slice(&sender.octets());
+            a.on_packet(&p);
+            let snap = a.snapshot();
+            assert!(!snap.devices.iter().any(|d| d.ip == sender));
+        }
+        // ARP for a non-LAN sender stays ignored (no WAN-side device injection).
+        {
+            let mut a = Analyzer::new(ctx(), true, 1);
+            let wan = Ipv4Addr::new(203, 0, 113, 5);
+            let mut p = Packet {
+                ts_ns: (now * 1e9) as u64,
+                caplen: 60,
+                wirelen: 60,
+                eth_type: 0x0806,
+                ip_version: 0,
+                l4_proto: 0,
+                arp_op: 2,
+                src_mac: mac,
+                ..Default::default()
+            };
+            p.src_ip[..4].copy_from_slice(&wan.octets());
+            a.on_packet(&p);
+            let snap = a.snapshot();
+            assert!(!snap.devices.iter().any(|d| d.ip == wan));
+        }
+    }
+
+    #[test]
     fn out_of_order_packets_keep_flow_timestamps_monotonic() {
         let mut a = Analyzer::new(ctx(), true, 1);
         let base = 1_800_000_000.0;
@@ -3553,9 +3630,7 @@ mod tests {
         let mut a = Analyzer::new(ctx(), true, 9);
         let ip = Ipv4Addr::new(192, 168, 1, 50);
         let dst = Ipv4Addr::new(192, 168, 1, 255);
-        let mut p = Packet::default();
-        p.app_kind = ffi::NP_APP_MDNS;
-        p.src_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x50];
+        let mut p = Packet { app_kind: ffi::NP_APP_MDNS, src_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x50], ..Default::default() };
         for i in 0..100 {
             p.app_data = format!("_svc{}.{}", i, "a".repeat(200));
             p.app_extra = format!("{}.local", "h".repeat(200));
@@ -3572,9 +3647,7 @@ mod tests {
             .as_ref()
             .is_some_and(|h| h.chars().count() <= MAX_STR_LEN));
 
-        let mut d = Packet::default();
-        d.app_kind = ffi::NP_APP_DHCP;
-        d.app_data = "d".repeat(300);
+        let d = Packet { app_kind: ffi::NP_APP_DHCP, app_data: "d".repeat(300), ..Default::default() };
         a.note_app_side_effects(&d, ip, dst, 1100.0);
         let dev = a.devices.get(&ip).expect("dhcp device");
         assert_eq!(

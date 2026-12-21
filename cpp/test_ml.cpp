@@ -83,11 +83,8 @@ int main() {
 
     np_ml_stats_t st;
     np_ml_stats(e, &st);
-#if defined(__AVX2__)
-    CHECK(st.simd_enabled == 1, "simd_enabled with AVX2");
-#else
-    CHECK(st.simd_enabled == 0, "simd_enabled scalar");
-#endif
+    extern int np_ml_avx2_supported(void);
+    CHECK((int)st.simd_enabled == np_ml_avx2_supported(), "simd_enabled runtime");
     CHECK(st.flow_trees == 56, "flow tree count");
     CHECK(st.device_trees == 112, "device tree count");
     CHECK(st.forest_nodes > 0, "forest nodes");

@@ -2,6 +2,7 @@
 //! engine (`cpp/np_ml.cpp`). All unsafe code and C layout assumptions live here.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr::null_mut;
 use std::os::fd::RawFd;
 use std::path::Path;
 
@@ -169,6 +170,22 @@ impl Packet {
         ))
     }
 
+    /// IPv4 sender address carried by an ARP packet (eth_type 0x0806). ARP
+    /// keeps ip_version == 0 (L2), but the sender/target IPs live in the first
+    /// four bytes of src_ip/dst_ip, so passive ARP discovery must read them
+    /// directly instead of going through src_v4().
+    pub fn arp_src_v4(&self) -> Option<std::net::Ipv4Addr> {
+        if self.eth_type != 0x0806 {
+            return None;
+        }
+        Some(std::net::Ipv4Addr::new(
+            self.src_ip[0],
+            self.src_ip[1],
+            self.src_ip[2],
+            self.src_ip[3],
+        ))
+    }
+
     pub fn wire_bytes(&self) -> u64 {
         self.wirelen
             .max(self.caplen)
@@ -200,10 +217,7 @@ fn run_with_callback<F: FnMut(Packet) -> bool>(
                 0
             }
         }));
-        match result {
-            Ok(stop) => stop,
-            Err(_) => 1,
-        }
+        result.unwrap_or(1)
     }
     let user = &mut on_packet as *mut F as *mut c_void;
     let ret = call(trampoline::<F>, user);
@@ -431,6 +445,12 @@ impl MlEngine {
         } else {
             Some(Self { raw })
         }
+    }
+
+    /// Degraded engine used when even the fallback seed fails to allocate;
+    /// every call is a null-guarded no-op returning unknowns.
+    pub fn null() -> Self {
+        Self { raw: null_mut() }
     }
 
     pub fn classify_flow(

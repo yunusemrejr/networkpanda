@@ -712,7 +712,10 @@ static void np_extract_app(np_packet_t *out, uint8_t l4, const uint8_t *p,
 static void np_parse_l4(const uint8_t *p, uint32_t cap, uint8_t proto,
                         np_packet_t *out)
 {
-    out->l4_proto = proto;
+    /* l4_proto carries 6/17/1/58 only; anything else (unknown next-header
+     * values, No Next Header 59) stays 0 per np_capture.h. */
+    out->l4_proto =
+        (proto == 6u || proto == 17u || proto == 1u || proto == 58u) ? proto : 0;
     switch (proto) {
     case 6: {
         uint32_t doff;
@@ -1349,6 +1352,24 @@ static int64_t np_capture_pcapng(int fd, np_packet_cb cb, void *user)
                 free(buf);
                 return delivered;
             }
+        } else if (btype == 0x0A0D0D0Au) {
+            /* Section Header Block: a new section resets the interface table and
+             * may flip the file's byte order. */
+            if (blen < 28u || clen < 8u) {
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
+            iface_count = 0u;
+            if (buf[0] == 0x4d && buf[1] == 0x3c && buf[2] == 0x2b &&
+                buf[3] == 0x1a)
+                be = 0;
+            else if (buf[0] == 0x1a && buf[1] == 0x2b && buf[2] == 0x3c &&
+                     buf[3] == 0x4d)
+                be = 1;
+            else {
+                free(buf);
+                return NP_ERR_FORMAT;
+            }
         } else {
             /* Name Resolution, Interface Statistics and custom blocks are skipped. */
         }
@@ -1387,6 +1408,7 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
     unsigned int ifindex;
     struct sockaddr_ll sll;
     uint8_t buf[262144];
+    ssize_t wire_full = 0;
     int64_t delivered = 0;
 
     if (!cb || !iface)
@@ -1424,15 +1446,33 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
         np_packet_t pkt;
         int pr;
 
-        n = recvfrom(fd, buf, sizeof(buf), 0, NULL, NULL);
-        if (n < 0) {
-            if (errno == EINTR)
+        {
+            struct iovec iov;
+            struct msghdr msg;
+            ssize_t orig;
+            memset(&msg, 0, sizeof(msg));
+            iov.iov_base = buf;
+            iov.iov_len = sizeof(buf);
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            n = recvmsg(fd, &msg, MSG_TRUNC);
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                close(fd);
+                return NP_ERR_READ;
+            }
+            if (n == 0)
                 continue;
-            close(fd);
-            return NP_ERR_READ;
+            /* With MSG_TRUNC the return value is the full frame length; the
+             * copy is bounded by the buffer. Parse only what was copied. */
+            orig = n;
+            if (orig > (ssize_t)sizeof(buf))
+                n = (ssize_t)sizeof(buf);
+            else
+                n = orig;
+            wire_full = orig;
         }
-        if (n == 0)
-            continue;
         if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
             ts_ns = 0;
         else
@@ -1442,7 +1482,7 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
         if (pr <= 0)
             continue;
         pkt.caplen = (uint32_t)n;
-        pkt.wirelen = (uint32_t)n;
+        pkt.wirelen = (uint32_t)wire_full;
         delivered++;
         if (cb(&pkt, user) != 0) {
             close(fd);

@@ -24,8 +24,26 @@
 #include <thread>
 #include <vector>
 
-#if defined(__AVX2__)
+#if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#endif
+
+/* Runtime AVX2 detection so one portable binary serves AVX2 and scalar hosts. */
+static bool avx2_supported(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    static const bool cached = __builtin_cpu_supports("avx2") ? true : false;
+    return cached;
+#else
+    return false;
+#endif
+}
+
+int np_ml_avx2_supported(void) { return avx2_supported() ? 1 : 0; }
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define NP_AVX2_TARGET __attribute__((target("avx2")))
+#else
+#define NP_AVX2_TARGET
 #endif
 
 namespace {
@@ -111,13 +129,11 @@ struct RandomForest {
     std::vector<int32_t> tree_off; /* n_trees + 1 offsets into nodes */
     std::vector<RFNode> nodes;
     std::vector<float> leaf_probs; /* leaf-right offset into this array */
-#if defined(__AVX2__)
     int simd_depth = 0;
     int simd_nodes_per_tree = 0;
     int simd_leaf_per_tree = 0;
     std::vector<int32_t> simd_nodes;       /* packed feat | (bf16 thresh hi16) */
     std::vector<float> simd_leaf_probs;    /* [tree][leaf][16] padded */
-#endif
 };
 
 struct ForestParams {
@@ -395,7 +411,7 @@ static RandomForest train_forest(const std::vector<float>& X,
     }
     rf.tree_off[(size_t)rf.n_trees] = (int32_t)rf.nodes.size();
 
-#if defined(__AVX2__)
+if (avx2_supported()) {
     rf.simd_depth = P.max_depth;
     rf.simd_leaf_per_tree = 1 << P.max_depth;
     rf.simd_nodes_per_tree = (1 << (P.max_depth + 1)) - 1;
@@ -450,7 +466,7 @@ static RandomForest train_forest(const std::vector<float>& X,
             }
         }
     }
-#endif
+    }
     return rf;
 }
 
@@ -486,9 +502,10 @@ static inline int argmax_f(const float* p, int n) {
     return best;
 }
 
-#if defined(__AVX2__)
 /* Evaluate the forest for 8 samples in parallel using fixed-depth packed heap
- * trees and AVX2 gathers (2 gathers/level: packed node, feature value). */
+ * trees and AVX2 gathers (2 gathers/level: packed node, feature value).
+ * Compiled for AVX2 via target attribute; dispatched only on AVX2 hosts. */
+NP_AVX2_TARGET
 static void forest_predict_batch8(const RandomForest& rf, const float* Xbuf, float* out) {
     const int C = rf.C;
     const int D = rf.D;
@@ -545,6 +562,7 @@ static void forest_predict_batch8(const RandomForest& rf, const float* Xbuf, flo
 
 /* Same as batch8 but two independent 8-lane groups interleaved to hide gather
  * latency (16 samples). */
+NP_AVX2_TARGET
 static void forest_predict_batch16(const RandomForest& rf, const float* Xbuf, float* out) {
     const int C = rf.C;
     const int D = rf.D;
@@ -626,7 +644,6 @@ static void forest_predict_batch16(const RandomForest& rf, const float* Xbuf, fl
         }
     }
 }
-#endif
 
 /* --------------------------------- flow ML -------------------------------- */
 
@@ -2032,7 +2049,7 @@ int np_ml_classify_flows_batch(np_ml_engine_t *e, const np_flow_features_t *f, i
     const int C = FLOW_C;
     const int D = FLOW_D;
     int i = 0;
-#if defined(__AVX2__)
+    if (avx2_supported()) {
     while (i + 16 <= n) {
         alignas(32) float xb[16 * FLOW_D];
         float p[16 * NP_FLOW_PROBS_LEN];
@@ -2051,7 +2068,7 @@ int np_ml_classify_flows_batch(np_ml_engine_t *e, const np_flow_features_t *f, i
         }
         i += 16;
     }
-#endif
+    }
     while (i < n) {
         int rem = n - i;
         int cnt = rem < 8 ? rem : 8;
@@ -2061,14 +2078,14 @@ int np_ml_classify_flows_batch(np_ml_engine_t *e, const np_flow_features_t *f, i
             if (lane < cnt) flow_features(f[i + lane], xb + (size_t)lane * (size_t)D);
             else std::memset(xb + (size_t)lane * (size_t)D, 0, (size_t)D * sizeof(float));
         }
-#if defined(__AVX2__)
-        forest_predict_batch8(e->flow_forest, xb, p);
-#else
-        for (int lane = 0; lane < 8; ++lane) {
-            forest_predict_probs(e->flow_forest, xb + (size_t)lane * (size_t)D,
-                                 p + (size_t)lane * (size_t)C);
+        if (avx2_supported()) {
+            forest_predict_batch8(e->flow_forest, xb, p);
+        } else {
+            for (int lane = 0; lane < 8; ++lane) {
+                forest_predict_probs(e->flow_forest, xb + (size_t)lane * (size_t)D,
+                                     p + (size_t)lane * (size_t)C);
+            }
         }
-#endif
         for (int lane = 0; lane < cnt; ++lane) {
             float* pl = p + (size_t)lane * (size_t)C;
             fuse_online(e, xb + (size_t)lane * (size_t)D, pl);
@@ -2217,11 +2234,7 @@ void np_ml_stats(np_ml_engine_t *e, np_ml_stats_t *out) {
     out->device_trees = e->device_forest.n_trees;
     out->flow_train_acc = e->flow_train_acc;
     out->device_train_acc = e->device_train_acc;
-#if defined(__AVX2__)
-    out->simd_enabled = 1;
-#else
-    out->simd_enabled = 0;
-#endif
+    out->simd_enabled = avx2_supported() ? 1 : 0;
     out->anomaly_detectors = g_anomaly_detectors.load(std::memory_order_relaxed);
 }
 
@@ -2411,14 +2424,10 @@ int np_ml_self_test(np_ml_bench_t *out) {
         uint64_t t3 = now_ns();
         double batch_sec = (double)(t3 - t2) / 1e9;
         if (batch_sec < 1e-6) batch_sec = 1e-6;
+        const bool av2_enabled = avx2_supported();
         bench.batch_flow_ops_per_sec = (double)FLOW_N / batch_sec;
-#if defined(__AVX2__)
-        bench.simd_enabled = 1;
-        bench.simd_speedup = scalar_sec / batch_sec;
-#else
-        bench.simd_enabled = 0;
-        bench.simd_speedup = 0.0;
-#endif
+        bench.simd_enabled = av2_enabled ? 1 : 0;
+        bench.simd_speedup = av2_enabled ? scalar_sec / batch_sec : 0.0;
 
         const int DEV_N = 20000;
         std::vector<np_device_obs_t> devs((size_t)DEV_N);

@@ -393,7 +393,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
         e.2 += 1;
     }
     let mut peers: Vec<_> = by_peer.into_iter().collect();
-    peers.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    peers.sort_by_key(|b| std::cmp::Reverse(b.1 .0));
     if !peers.is_empty() {
         out.push_str("<h2>Top destinations</h2><table><thead><tr><th>Destination</th><th>Class</th><th class=\"num\">Traffic</th><th class=\"num\">Packets</th><th class=\"num\">Flows</th></tr></thead><tbody>");
         for ((_, label), (bytes, packets, flows, class)) in peers.into_iter().take(10) {

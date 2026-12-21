@@ -86,7 +86,7 @@ fn pick_interface() -> Option<String> {
         )
     });
     if let Some(iface) = candidates.first() {
-        return Some((*iface).name.clone());
+        return Some(iface.name.clone());
     }
     interfaces
         .iter()
@@ -246,6 +246,10 @@ impl EngineBackend {
 }
 
 impl Backend for EngineBackend {
+    fn scan_busy_signal(&self) -> bool {
+        self.is_scan_running()
+    }
+
     fn snapshot(&self) -> Snapshot {
         match self.shared.lock() {
             Ok(mut analyzer) => {

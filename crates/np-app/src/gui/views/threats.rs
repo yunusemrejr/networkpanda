@@ -24,7 +24,7 @@ fn draw_wrapped(
 }
 
 fn sentence(s: &str) -> String {
-    let cleaned = s.replace('_', " ").replace('-', " ");
+    let cleaned = s.replace(['_', '-'], " ");
     let mut chars = cleaned.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
@@ -801,7 +801,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                         .iter()
                         .filter(|fl| fl.src_ip == ip || fl.dst_ip == ip)
                         .collect();
-                    flows.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+                    flows.sort_by_key(|b| std::cmp::Reverse(b.bytes));
                     flows.truncate(4);
                     if !flows.is_empty() {
                         w::caption(&painter, Pos2::new(left, y), "Related flows", theme::FAINT);

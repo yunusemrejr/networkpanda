@@ -26,6 +26,11 @@ pub trait Backend: Send + 'static {
     fn snapshot(&self) -> Snapshot;
     fn request_scan(&self);
     fn request_scan_cancel(&self) {}
+    /// True while a discovery scan is actually in flight (live truth, not the
+    /// possibly frozen snapshot) so the UI keeps repainting during a pause.
+    fn scan_busy_signal(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,7 +123,9 @@ impl DeviceSort {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum View {
+    #[default]
     Overview,
     Devices,
     Traffic,
@@ -218,11 +225,6 @@ pub struct UiState {
     pub toast: Option<(String, Instant)>,
 }
 
-impl Default for View {
-    fn default() -> Self {
-        View::Overview
-    }
-}
 
 impl UiState {
     /// Select from a map node / recommendation / finding / table: jump to Devices.
@@ -750,7 +752,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Fetch at ~20 Hz; animations run at frame rate from cached snapshot.
+        // Fetch throttled to ~20 Hz max; repaints run at 4 Hz unpaused so the
+        // fetch cadence follows the repaint loop; animations run at frame rate
+        // from cached snapshot.
         // While paused the snapshot is frozen for inspection.
         if !self.state.paused && self.last_fetch.elapsed() >= Duration::from_millis(45) {
             let snap = self.backend.snapshot();
@@ -772,17 +776,17 @@ impl eframe::App for App {
         if let Some(action) = self.render(ui) {
             self.execute_action(action, &ctx);
         }
-        if let Some(res) = self.state.profile.save_if_dirty() {
-            if let Err(e) = res {
-                self.state.toast(format!("Could not save profile · {e}"));
-            }
+        if let Some(Err(e)) = self.state.profile.save_if_dirty() {
+            self.state.toast(format!("Could not save profile · {e}"));
         }
         self.update_shot(&ctx);
-        if self.snap.scan.running {
+        let busy = self.backend.scan_busy_signal();
+        if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
-        } else {
+        } else if self.state.toast.is_some() || !self.state.paused {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        /* Paused with nothing animated: no repaint loop; egui redraws on input. */
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -874,7 +878,7 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
             let (w, h) = s.split_once('x').or_else(|| s.split_once('X'))?;
             let w: f32 = w.trim().parse().ok()?;
             let h: f32 = h.trim().parse().ok()?;
-            if w >= 1120.0 && h >= 720.0 && w <= 8000.0 && h <= 8000.0 {
+            if w >= 800.0 && h >= 600.0 && w <= 8000.0 && h <= 8000.0 {
                 Some([w, h])
             } else {
                 None
@@ -905,7 +909,7 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
         .with_title("NETWORKPANDA — network intelligence")
         .with_app_id("networkpanda")
         .with_inner_size(size)
-        .with_min_inner_size([1120.0, 720.0]);
+        .with_min_inner_size([800.0, 600.0]);
     if options.screenshot.is_some() {
         // Deterministic 1:1 capture regardless of desktop scale.
         viewport = viewport.with_position([40.0, 40.0]);
@@ -1153,14 +1157,10 @@ fn draw_sidebar(
     };
     let transient = if snap.scan.running {
         Some((format!("Scanning · {:.0}s", elapsed), theme::CYAN))
-    } else if let Some(err) = snap.scan.last_error.as_deref() {
-        Some((
+    } else { snap.scan.last_error.as_deref().map(|err| (
             w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 30.0),
             theme::AMBER,
-        ))
-    } else {
-        None
-    };
+        )) };
     if let Some((line, col)) = transient {
         painter.text(
             Pos2::new(left + 14.0, sep_y - 12.0),
@@ -1441,7 +1441,14 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiStat
         [Pos2::new(sx - 9.0, cy - 9.0), Pos2::new(sx - 9.0, cy + 9.0)],
         Stroke::new(1.0, theme::BORDER),
     );
-    let scope_max = (pause_rect.left() - 20.0 - sx).clamp(50.0, 330.0);
+    let status_worst = w::measure(
+        &painter,
+        "Last scan · 99 hosts · 99.9s",
+        &theme::sans(11.0),
+    );
+    let scope_max = (pause_rect.left() - 20.0 - sx)
+        .clamp(50.0, 330.0)
+        .min((pause_rect.left() - 16.0 - status_worst - 8.0 - sx).max(50.0));
     painter.text(
         Pos2::new(sx, cy),
         Align2::LEFT_CENTER,

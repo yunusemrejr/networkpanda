@@ -54,6 +54,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
 }
 
+#[allow(clippy::too_many_arguments)] // 9 positional draw params kept flat for hot-loop clarity
 fn draw_topology_node(
     painter: &egui::Painter,
     pos: Pos2,
@@ -315,7 +316,7 @@ fn draw_map(
                 [gpos, pos],
                 Stroke::new(
                     1.0 + norm * 1.8,
-                    theme::alpha(col, (65.0 + norm * 90.0) as u8 * base_alpha as u8 / 1),
+                    theme::alpha(col, (65.0 + norm * 90.0) as u8 * base_alpha as u8 ),
                 ),
             );
             let t = ((time * (0.35 + norm as f64 * 0.9)) % 1.0) as f32;
@@ -1099,7 +1100,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         .into_iter()
         .map(|((label, _ip), (bytes, class))| (label, bytes, class))
         .collect();
-    peers.sort_by(|a, b| b.1.cmp(&a.1));
+    peers.sort_by_key(|b| std::cmp::Reverse(b.1));
     y = top + 22.0;
     if peers.is_empty() {
         painter.text(

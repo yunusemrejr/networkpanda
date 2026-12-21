@@ -1173,9 +1173,7 @@ mod tests {
     fn sorting_by_rate_desc_is_monotonic() {
         let backend = PreviewBackend::new();
         let snap = backend.snapshot();
-        let mut state = UiState::default();
-        state.traffic_sort = TrafficSort::Rate;
-        state.traffic_sort_desc = true;
+        let state = UiState { traffic_sort: TrafficSort::Rate, traffic_sort_desc: true, ..Default::default() };
         let mut flows: Vec<&FlowView> = snap.flows.iter().collect();
         sort_flows(&mut flows, &snap, &state);
         for pair in flows.windows(2) {

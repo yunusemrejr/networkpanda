@@ -1,0 +1,37 @@
+# Baseline (before improvements)
+
+Recorded 2026-12-21 before any edit, commit 70cfefbb050109a1e69352ee7979580248cacfb8. Gate: `scripts/check.sh` green, release build OK. Environment: Linux x86_64, 12 cores, no CAP_NET_RAW.
+
+## Measured baseline numbers
+
+| Aspect | Baseline | How measured |
+| --- | --- | --- |
+| Native+Rust suites | all green (`scripts/check.sh`: C parser tests, C++ ML tests, cargo test workspace, cargo check) | `scripts/check.sh` |
+| Release binary | `target/release/networkpanda` 16,143,024 bytes | `ls -la` |
+| `./run.sh --demo --json` wall | ~0.01 s (3 runs), exit 0, peak RSS ~7.9 MB | `/usr/bin/time -v` |
+| `--demo --json` output | 110,441 bytes valid JSON, Snapshot keys present | python json.load |
+| Screenshots per view | all exit 0; overview 200,780 B / devices 199,076 / traffic 172,320 / threats 207,261 / network 191,215 / timeline 218,419 | `./run.sh --demo --view <v> --screenshot /tmp/base_<v>.png` |
+| Demo GUI idle (Xvfb :99, overview, unpaused) | RSS ~123 MB steady over 30 s, CPU ~16 % | ps sampling 5 s x 6 |
+| Replay benchmark | wall 0.42/0.42/0.44 s, peak RSS ~62.7 MB, 50k frames /tmp/bench.pcap | `/usr/bin/time -v ./run.sh --replay /tmp/bench.pcap --json` x3 |
+
+Paused-demo idle NOT verified via keys (Xvfb :99 has no WM; xdotool focus failed). Code: `gui/mod.rs:781-785` still `request_repaint_after(250 ms)` while paused -> repaints continue; re-measure after repaint gating.
+
+Startup `./run.sh --demo --json` includes build check; release prebuilt so fast path measured.
+
+## Gap inventory (file:line evidence)
+
+High leverage (fix first):
+1. Passive ARP discovery broken: analyzer `analyzer.rs:1109-1115` ARP-reply branch calls `pkt.src_v4()` which requires `ip_version == 4` (`ffi.rs:148-150`), but C parser sets `ip_version = 0` for ARP (`c/np_capture.c:773`), pinned by sanity invariant `c/test_capture.c:364-370`. Dead code -> no `note_l2(...,"arp")` ever fires. Fix: ARP-specific accessor reading `src_ip[0..4]` when `eth_type == 0x0806`, keep `ip_version == 0` ABI; regression test; ensure no bogus ARP IP flows (`analyzer.rs:1115-1130` fallthrough).
+2. Repaint-while-paused busy loop `gui/mod.rs:753-785`: snapshot fetch ~20 Hz unpaused clones/sorts state; `request_repaint_after(250 ms)` even paused; `EngineBackend` shares `Arc<Mutex<Analyzer>>` (`backend.rs:18-27`) -> capture lock per packet vs GUI snapshot at 20 Hz.
+3. Preview/live ABI drift: `preview.rs:11` CLASSES[0]="web" but native class 0 "unknown", web=1 (`cpp/np_ml.cpp:2182-2186`).
+4. `crates/np-core/build.rs:19-40`: AVX2 detected on build host via /proc/cpuinfo, compiled in `-mavx2 -mfma` -> illegal-instruction risk; runtime dispatch needed.
+5. Panics outside tests: 19 non-test unwrap/expect hits (analyzer 12, scanner 5, preview 2) plus report.rs/profile.rs/gui unwraps to audit (50 total grep hits incl tests).
+
+Medium:
+6. Oversized modules: analyzer.rs 3608, scanner.rs 2746, gui/mod.rs 1922, preview.rs 1966, report.rs 608.
+7. Min window 1120x720 (`gui/mod.rs:908`); R2 requires 800x600 open without clipped/crashing UI.
+8. IPv6 parsed but discarded by analysis (`analyzer.rs:1115-1135` non-IPv4 early return).
+9. FFI repr(C) layouts manually duplicated (`ffi.rs:23-62`) need ABI size/align tests; unsafe impl Send thread affinity undocumented.
+10. docs/*.png stale after UI changes; README CLI matrix verify line-by-line vs ./run.sh --help.
+11. Robustness checks: corrupt NP_PROFILE json, NP_DUMPCAP=/nonexistent fallback, truncated pcap nonzero exit + message, Ctrl-C clean exit.
+12. dumpcap live-capture availability unverified headless; fallbacks testable headless.

@@ -422,8 +422,7 @@ mod tests {
     fn palette_finds_devices_flows_findings_and_actions() {
         let backend = PreviewBackend::new();
         let snap = backend.snapshot();
-        let mut state = UiState::default();
-        state.palette_query = "ipc-001".to_owned();
+        let mut state = UiState { palette_query: "ipc-001".to_owned(), ..Default::default() };
         let hits = build_hits(&snap, &state);
         assert!(hits.iter().any(|h| h.kind == "DEVICE"));
         assert!(hits.iter().any(|h| h.kind == "FINDING"));
@@ -439,8 +438,7 @@ mod tests {
     fn palette_query_is_case_insensitive_and_bounded() {
         let backend = PreviewBackend::new();
         let snap = backend.snapshot();
-        let mut state = UiState::default();
-        state.palette_query = "SCAN".to_owned();
+        let mut state = UiState { palette_query: "SCAN".to_owned(), ..Default::default() };
         assert!(build_hits(&snap, &state)
             .iter()
             .any(|h| h.action == PaletteAction::Scan));

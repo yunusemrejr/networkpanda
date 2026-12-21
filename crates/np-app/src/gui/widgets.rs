@@ -162,7 +162,7 @@ pub fn fit_text(painter: &Painter, text: &str, font: &FontId, max_width: f32) ->
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let candidate: String = chars[..mid.min(chars.len())].iter().collect::<String>() + "…";
         if text_width(painter, &candidate, font) <= max_width {
             lo = mid;

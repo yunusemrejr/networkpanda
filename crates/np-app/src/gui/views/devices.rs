@@ -80,7 +80,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             hay.push(' ');
             hay.push_str(&d.display_name);
             hay.push(' ');
-            hay.push_str(&state.profile.custom_name(d.ip).unwrap_or(""));
+            hay.push_str(state.profile.custom_name(d.ip).unwrap_or(""));
             hay.push(' ');
             if let Some(h) = &d.hostname {
                 hay.push_str(h);

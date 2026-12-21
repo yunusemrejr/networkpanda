@@ -156,8 +156,8 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
     let mut x = rect.left() + 4.0;
     let usable = rect.width() - 8.0;
     let cy = rect.center().y;
-    for i in 0..4 {
-        let cw = usable * widths[i];
+    for (i, &cwf) in widths.iter().enumerate() {
+        let cw = usable * cwf;
         if i > 0 {
             painter.line_segment(
                 [
@@ -401,12 +401,15 @@ fn draw_devices_section(
     let max_rows = ((content.height() / 30.0).floor() as usize).clamp(1, 12);
     let n = devices.len().min(max_rows);
     let row_h = (content.height() / n as f32).clamp(28.0, 44.0);
+    let list_bottom = content.bottom() - 16.0;
+    let mut shown = 0usize;
     for (idx, d) in devices.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
             Vec2::new(content.width(), row_h),
         );
-        if row.bottom() > content.bottom() + 1.0 {
+        if row.bottom() > list_bottom + 1.0 {
+            shown = idx;
             break;
         }
         let resp = ui.interact(row, ui.scope_id().with(("ov-dev", idx)), Sense::click());
@@ -428,7 +431,7 @@ fn draw_devices_section(
         let name_w = (row.width() - fixed).max(60.0);
         let name = state.device_label(d);
         let name_font = theme::sans_sb(12.0);
-        let fitted = w::fit_text(painter, &name, &name_font, name_w * 0.62);
+        let fitted = w::fit_text(painter, &name, &name_font, name_w * 0.78);
         let nw = w::measure(painter, &fitted, &name_font);
         painter.text(
             Pos2::new(row.left() + 14.0, cy),
@@ -505,6 +508,17 @@ fn draw_devices_section(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        shown = idx + 1;
+    }
+    let more = devices.len().saturating_sub(shown);
+    if more > 0 {
+        painter.text(
+            Pos2::new(content.right() - 8.0, content.bottom() - 6.0),
+            Align2::RIGHT_BOTTOM,
+            format!("+{more} more"),
+            theme::sans(10.5),
+            theme::FAINT,
+        );
     }
 }
 

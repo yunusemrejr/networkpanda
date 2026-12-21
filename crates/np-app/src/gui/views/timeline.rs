@@ -64,7 +64,7 @@ fn event_color(ev: &EventItem) -> Color32 {
 }
 
 fn title_case(s: &str) -> String {
-    let cleaned = s.replace('_', " ").replace('-', " ");
+    let cleaned = s.replace(['_', '-'], " ");
     let mut chars = cleaned.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),

@@ -16,10 +16,6 @@ fn main() {
         println!("cargo:rerun-if-changed={}", cpp_dir.join(f).display());
     }
 
-    let avx2 = std::fs::read_to_string("/proc/cpuinfo")
-        .map(|s| s.contains("avx2"))
-        .unwrap_or(false);
-
     let mut c = cc::Build::new();
     c.file(c_dir.join("np_capture.c"))
         .include(&c_dir)
@@ -36,9 +32,8 @@ fn main() {
         .flag_if_supported("-O3")
         .flag("-pthread")
         .warnings(true);
-    if avx2 {
-        cpp.flag("-mavx2").flag("-mfma");
-    }
+    /* AVX2 kernels are runtime-dispatched inside np_ml.cpp (target attribute),
+     * so the binary stays portable across hosts; no -mavx2/-mfma here. */
     cpp.compile("np_ml");
 
     println!("cargo:rustc-link-lib=pthread");

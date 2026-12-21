@@ -802,9 +802,9 @@ pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsRecord> {
                     ip: None,
                 });
             }
-            33 => {
+            33
                 // SRV
-                if rdlen >= 6 {
+                if rdlen >= 6 => {
                     let port = u16::from_be_bytes([pkt[rstart + 4], pkt[rstart + 5]]);
                     if let Some((target, tnext)) = decode_dns_name(pkt, rstart + 6) {
                         if tnext <= rend {
@@ -817,7 +817,6 @@ pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsRecord> {
                         }
                     }
                 }
-            }
             _ => {}
         }
         pos = rend;
@@ -1435,8 +1434,8 @@ fn enrich_hosts(
     }
     let queue: Mutex<VecDeque<(Ipv4Addr, u16)>> = Mutex::new(work.into_iter().collect());
     // (ip, port, banner, service)
-    let results: Mutex<Vec<(Ipv4Addr, u16, Option<String>, Option<String>)>> =
-        Mutex::new(Vec::new());
+    type BannerHit = (Ipv4Addr, u16, Option<String>, Option<String>);
+    let results: Mutex<Vec<BannerHit>> = Mutex::new(Vec::new());
     let workers = 48.min({
         let q = queue.lock().unwrap_or_else(|e| e.into_inner());
         q.len().max(1)
@@ -2022,7 +2021,7 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         .into_iter()
         .collect();
 
-    let timeout = Duration::from_millis(opts.timeout_ms.max(1).min(200));
+    let timeout = Duration::from_millis(opts.timeout_ms.clamp(1, 200));
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
 
@@ -2159,11 +2158,10 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         }
     }
 
-    if canceled || stop_requested(stop) {
-        if !notes.iter().any(|n| n == "scan canceled") {
+    if (canceled || stop_requested(stop))
+        && !notes.iter().any(|n| n == "scan canceled") {
             notes.push("scan canceled".to_string());
         }
-    }
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let (hosts, notes) = finalize_hosts(host_map, notes);
@@ -2194,7 +2192,7 @@ pub fn scan_cidr(cidr: &str, opts: &ScanOptions) -> Vec<ScanHost> {
         return Vec::new();
     }
     let candidate_set: HashSet<Ipv4Addr> = hosts.iter().copied().collect();
-    let timeout = Duration::from_millis(opts.timeout_ms.max(1).min(200));
+    let timeout = Duration::from_millis(opts.timeout_ms.clamp(1, 200));
     let discovered = Mutex::new(HashSet::<Ipv4Addr>::new());
     let ping_found: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
     let ping_ok = if !stop_requested(stop) && opts.ping {
