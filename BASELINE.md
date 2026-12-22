@@ -43,12 +43,11 @@ not compare; warm-run set below is the comparison set.
 
 | Aspect | After | How measured |
 | --- | --- | --- |
-| Native+Rust suites | all green | `scripts/check.sh` exit 0; `cargo test --workspace` 42 + 31 passed |
-| Release binary | 16,151,600 bytes (+8,576 B vs baseline) | `ls -l target/release/networkpanda` |
-| `./run.sh --demo --json` | exit 0, valid JSON 110,428 bytes, Snapshot keys present | `/tmp/demo_final.json` |
-| Screenshots per view | all exit 0: overview 274,389 B / devices 233,367 / traffic 219,686 / threats 193,746 / network 203,435 / timeline 205,580 | `./run.sh --demo --view <v> --screenshot` |
-| Min window 800x600 per view | all exit 0 under `NP_WINDOW_SIZE=800x600`; five views 800x600 px, network+timeline 1000x750 px (>= min, exit 0) | `NP_WINDOW_SIZE=800x600 ./run.sh --demo --view <v> --screenshot` |
-| Replay benchmark warm | wall 0.46/0.46/0.46 s, peak RSS ~64.0-64.2 MB, 50k frames | `/usr/bin/time -v ./run.sh --replay /tmp/bench.pcap --json` x3 warm (after ABI guards; pre-guard set 0.46/0.47/0.48, RSS ~63.6-63.8) |
+| Native+Rust suites | all green | `scripts/check.sh` exit 0; `cargo test --workspace` 46 + 31 passed |
+| Release binary | 16,153,392 bytes (+10,368 B vs baseline) | `ls -l target/release/networkpanda` |
+| `./run.sh --demo --json` | exit 0 3 runs ~0.01 s, valid JSON 110,432 bytes, Snapshot keys present, RSS ~7.7-7.9 MB | `/usr/bin/time -f` x3, `python json.load` |
+| Screenshots per view | all exit 0 1440x900: overview 279,287 B / devices 237,538 / traffic 229,884 / threats 193,756 / network 204,081 / timeline 204,966 | `env -u DISPLAY -u WAYLAND_DISPLAY ./run.sh --demo --view <v> --delay-ms 3000 --screenshot` |
+| Min window 800x600 per view | all exit 0, every view exactly 800x600 px | `env -u DISPLAY -u WAYLAND_DISPLAY NP_WINDOW_SIZE=800x600 ./run.sh --demo --view <v> --screenshot` |
+| Replay benchmark warm | wall 0.44/0.44/0.44 s, peak RSS ~63.5-63.8 MB, 50k frames | `/usr/bin/time -v ./run.sh --replay /tmp/bench.pcap --json` x3 warm |
 
-Not re-verified: paused-demo idle CPU (GUI launches stopped per instruction mid-verification);
-docs/*.png still 2026-12-21 mtimes (regeneration deferred, GUI launches stopped).
+Re-verified after final edits: paused-demo idle CPU 0.00% average over 60 s pidstat after pause settle (unpaused ~14-16%); docs/*.png regenerated from the final 1440x900 screenshots.
