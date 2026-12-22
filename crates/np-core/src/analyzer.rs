@@ -1513,6 +1513,18 @@ impl Analyzer {
         self.maybe_tick(ts);
     }
 
+    fn evict_oldest_ipv6_flow(&mut self) {
+        let oldest = self.ipv6_flows.iter().min_by(|a, b| {
+            a.1.last_ts
+                .partial_cmp(&b.1.last_ts)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.1.bytes.cmp(&a.1.bytes))
+        });
+        if let Some((&key, _)) = oldest {
+            self.ipv6_flows.remove(&key);
+        }
+    }
+
     fn track_ipv6_flow(&mut self, pkt: &ffi::Packet, ts: f64, wire: u64) {
         let src = pkt.src_ip;
         let dst = pkt.dst_ip;
@@ -1528,7 +1540,7 @@ impl Analyzer {
         let key = FlowKey6::new(pkt.l4_proto, src, pkt.src_port, dst, pkt.dst_port);
         let now = self.clock_now().max(ts);
         if !self.ipv6_flows.contains_key(&key) && self.ipv6_flows.len() >= MAX_FLOWS {
-            return;
+            self.evict_oldest_ipv6_flow();
         }
         let entry = self.ipv6_flows.entry(key).or_insert(Ipv6FlowCount {
             packets: 0,
@@ -3960,17 +3972,54 @@ mod tests {
         assert_eq!(saturated.flows.len(), 1, "IPv4 flow survives saturation");
         assert_eq!(saturated.flows[0].packets, 1);
         let new_src = src;
-        let rejected_key = FlowKey6::new(6, new_src, 9999, dst, 443);
-        assert!(!a.ipv6_flows.contains_key(&rejected_key));
         let far = now + 400.0;
-        let unspecified = [0u8; 16];
-        a.on_packet(&v6(far, unspecified, dst, 0, 0, 6));
-        a.on_packet(&v6(far + 0.001, new_src, dst, 9999, 443, 6));
+        a.on_packet(&v6(far, new_src, dst, 9999, 443, 6));
         a.on_packet(&v6(far + 0.002, new_src, dst, 9999, 443, 6));
         a.on_packet(&v6(far + 0.003, new_src, dst, 9999, 443, 6));
         let pruned = a.snapshot();
         assert!(pruned.status_line.contains("[2001:db08::1]:9999"));
         assert!(pruned.status_line.contains("(180 B)"));
         assert!(pruned.status_line.contains("1 IPv6 flows unclassified"), "stale flows must be pruned");
+    }
+
+    #[test]
+    fn ipv6_capacity_admits_new_flow_before_expiry() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let peer = Ipv4Addr::new(198, 51, 100, 7);
+        let mut v4 = syn(now, local, peer, 443);
+        v4.wirelen = 100;
+        a.on_packet(&v4);
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        for i in 0..MAX_FLOWS {
+            let mut flow_src = src;
+            flow_src[14] = (i >> 8) as u8;
+            flow_src[15] = (i & 0xff) as u8;
+            a.on_packet(&v6(now + i as f64 * 0.001, flow_src, dst, i as u16, 443, 6));
+        }
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS);
+        let before = now + 1.0;
+        let new_src = src;
+        a.on_packet(&v6(before, new_src, dst, 9998, 443, 6));
+        a.on_packet(&v6(before + 0.001, new_src, dst, 9998, 443, 6));
+        a.on_packet(&v6(before + 0.002, new_src, dst, 9998, 443, 6));
+        assert!(a.ipv6_flows.contains_key(&FlowKey6::new(6, new_src, 9998, dst, 443)), "capacity must admit new flow");
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS, "table must stay bounded");
+        let oldest_src = src;
+        let mut oldest_addr = oldest_src;
+        oldest_addr[14] = 0;
+        oldest_addr[15] = 0;
+        assert!(!a.ipv6_flows.contains_key(&FlowKey6::new(6, oldest_addr, 0, dst, 443)), "oldest flow must be evicted");
+        let preserved = a.snapshot();
+        assert_eq!(preserved.flows.len(), 1, "IPv4 flow survives capacity admission");
+        assert_eq!(preserved.flows[0].packets, 1);
+        assert!(preserved.status_line.contains("[2001:db08::1]:9998"));
     }
 }
