@@ -340,11 +340,12 @@ fn draw_vitals(ui: &mut Ui, painter: &egui::Painter, rect: Rect, snap: &Snapshot
                     egui::CornerRadius::ZERO,
                     verdict_col,
                 );
+                let cta_font = if cw < 320.0 { 9.0 } else { 12.0 };
                 painter.text(
                     Pos2::new(x + sq + 6.0, cy + 36.0),
                     Align2::LEFT_CENTER,
-                    w::fit_text(painter, first_action, &theme::sans_sb(12.0), cw - sq - 14.0),
-                    theme::sans_sb(12.0),
+                    w::fit_text(painter, first_action, &theme::sans_sb(cta_font), cw - sq - 14.0),
+                    theme::sans_sb(cta_font),
                     verdict_col,
                 );
                 let cta = Rect::from_min_size(
