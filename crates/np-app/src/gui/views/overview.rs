@@ -12,7 +12,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     // ---- Instrument strip ----
-    let vitals_h = 78.0_f32.min(area.height() * 0.25);
+    let vitals_h = 110.0_f32.min(area.height() * 0.35);
     draw_vitals(
         ui,
         &painter,
@@ -325,42 +325,76 @@ fn draw_vitals(ui: &mut Ui, painter: &egui::Painter, rect: Rect, snap: &Snapshot
                     theme::sans(11.0),
                     theme::DIM,
                 );
-                if rect.height() >= 70.0 {
-                    let first_action = match verdict.as_str() {
-                        "Act now" => "Open Threats, triage critical findings first",
-                        "Check" => "Review flagged devices in Devices",
-                        "Watch" => "Glance at watch devices in Devices",
-                        _ => "Scan again to refresh discovery",
-                    };
-                    let sq = 6.0;
-                    painter.rect_filled(
-                        Rect::from_min_size(Pos2::new(x, cy + 33.0 - sq / 2.0), Vec2::new(sq, sq)),
-                        egui::CornerRadius::ZERO,
-                        verdict_col,
-                    );
-                    painter.text(
-                        Pos2::new(x + sq + 6.0, cy + 33.0),
-                        Align2::LEFT_CENTER,
-                        w::fit_text(painter, first_action, &theme::sans_md(11.0), cw - sq - 14.0),
-                        theme::sans_md(11.0),
-                        verdict_col,
-                    );
-                    let cta = Rect::from_min_size(
-                        Pos2::new(x - 4.0, cy + 33.0 - 14.0),
-                        Vec2::new(cw + 8.0, 20.0),
-                    );
-                    let cta_resp = ui.interact(cta, egui::Id::new("verdict-cta"), Sense::click());
-                    cta_resp.clone().on_hover_text("Open Threats filtered to critical findings");
-                    if cta_resp.clicked() {
-                        state.view = View::Threats;
-                        state.threat_search.clear();
-                        state.threat_severity = Some(Severity::Critical);
-                        state.show_muted_findings = true;
-                    }
+                let first_action = first_action_for(&verdict);
+                let sq = 6.0;
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(x - 8.0, cy + 36.0 - 16.0),
+                        Vec2::new(cw + 16.0, 24.0),
+                    ),
+                    egui::CornerRadius::same(6),
+                    theme::alpha(verdict_col, 60),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(x, cy + 36.0 - sq / 2.0), Vec2::new(sq, sq)),
+                    egui::CornerRadius::ZERO,
+                    verdict_col,
+                );
+                painter.text(
+                    Pos2::new(x + sq + 6.0, cy + 36.0),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(painter, first_action, &theme::sans_sb(12.0), cw - sq - 14.0),
+                    theme::sans_sb(12.0),
+                    verdict_col,
+                );
+                let cta = Rect::from_min_size(
+                    Pos2::new(x - 10.0, cy + 36.0 - 18.0),
+                    Vec2::new(cw + 20.0, 28.0),
+                );
+                let cta_resp = ui.interact(cta, ui.scope_id().with("verdict-cta"), Sense::click());
+                cta_resp.clone().on_hover_text(first_action);
+                if cta_resp.clicked() {
+                    dispatch_first_action(state, snap, &verdict);
                 }
             }
         }
         x += cw;
+    }
+}
+
+fn first_action_for(verdict: &str) -> &'static str {
+    match verdict {
+        "Act now" => "Open Threats, triage critical findings first",
+        "Check" => "Review flagged devices in Devices",
+        "Watch" => "Glance at watch devices in Devices",
+        _ => "Scan again to refresh discovery",
+    }
+}
+
+fn dispatch_first_action(state: &mut UiState, snap: &Snapshot, verdict: &str) {
+    let (_, crit_active, high_active, _) = count_severities(snap, state);
+    match verdict {
+        "Act now" => {
+            state.view = View::Threats;
+            state.threat_search.clear();
+            state.show_muted_findings = true;
+            state.threat_severity = if crit_active > 0 {
+                Some(Severity::Critical)
+            } else if high_active > 0 {
+                Some(Severity::High)
+            } else {
+                None
+            };
+        }
+        "Check" | "Watch" => {
+            state.view = View::Devices;
+            state.device_search.clear();
+        }
+        _ => {
+            state.palette_open = true;
+            state.palette_query = "scan".to_owned();
+            state.palette_focus = true;
+        }
     }
 }
 

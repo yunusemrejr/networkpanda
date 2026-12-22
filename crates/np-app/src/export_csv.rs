@@ -17,7 +17,7 @@ fn esc(s: &str) -> String {
         .map(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
         .unwrap_or(false);
     let s = if starts_dangerous { format!("'{s}") } else { s.to_owned() };
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s
@@ -107,6 +107,59 @@ mod tests {
         assert!(text.contains("\"example, inc\""));
         assert!(text.contains(",web,0.910,"));
         assert!(text.contains("10.0.0.5:51234"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn csv_cr_label_stays_one_record_with_intact_label() {
+        let mut snap = dummy_snap();
+        snap.flows[0].peer_label = "safe\r=1+1".to_owned();
+        let dir = std::env::temp_dir().join(format!("np-csv-cr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flows.csv");
+        write_flows_csv(&snap, &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut records = 0usize;
+        let mut fields: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut in_q = false;
+        let bytes: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if in_q {
+                if c == '"' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == '"' {
+                        cur.push('"');
+                        i += 1;
+                    } else {
+                        in_q = false;
+                    }
+                } else {
+                    cur.push(c);
+                }
+            } else if c == '"' {
+                in_q = true;
+            } else if c == ',' {
+                fields.push(std::mem::take(&mut cur));
+            } else if c == '\n' {
+                fields.push(std::mem::take(&mut cur));
+                if !fields.iter().all(|f| f.is_empty()) || records > 0 {
+                    records += 1;
+                }
+                fields.clear();
+            } else if c == '\r' {
+                // bare CR outside quotes would split records; inside quotes it is data
+                fields.push(std::mem::take(&mut cur));
+                records += 1;
+                fields.clear();
+            } else {
+                cur.push(c);
+            }
+            i += 1;
+        }
+        assert_eq!(records, 2, "header plus one data record; CR must not split");
+        assert!(text.contains("\"safe\r=1+1\""), "CR label must be quoted");
         let _ = std::fs::remove_dir_all(dir);
     }
 
