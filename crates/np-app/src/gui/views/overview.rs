@@ -1,7 +1,7 @@
 use crate::gui::views::status_dot;
-use crate::gui::{theme, widgets as w, UiState};
+use crate::gui::{theme, widgets as w, UiState, View};
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use np_core::model::{Device, Finding, Snapshot, Totals};
+use np_core::model::{Device, Finding, Severity, Snapshot, Totals};
 use eframe::egui::Color32;
 
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
@@ -11,9 +11,10 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         return;
     }
 
-    // ---- Instrument strip: real totals, no cards ----
+    // ---- Instrument strip ----
     let vitals_h = 78.0_f32.min(area.height() * 0.25);
     draw_vitals(
+        ui,
         &painter,
         Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)),
         snap,
@@ -100,7 +101,7 @@ fn count_severities(
     (crit_active, high_active, active_count, muted)
 }
 
-fn verdict_for(
+pub(crate) fn verdict_for(
     t: &Totals,
     crit_active: usize,
     high_active: usize,
@@ -108,6 +109,13 @@ fn verdict_for(
     mute_note: &str,
 ) -> (String, Color32, String) {
     let flagged = t.risk_critical + t.risk_suspicious;
+    let (label, class, _reason) = crate::report::verdict_label(t, crit_active, high_active, active_count);
+    let col = match class {
+        "critical" => theme::RED,
+        "warn" => theme::AMBER,
+        "watch" => theme::CYAN,
+        _ => theme::LIME,
+    };
     let findings_word = if active_count == 1 { "finding" } else { "findings" };
     let dev_word = if t.risk_watch == 1 { "device" } else { "devices" };
     if crit_active > 0 || high_active > 0 {
@@ -121,14 +129,14 @@ fn verdict_for(
             parts.push(format!("{high_active} {w}"));
         }
         (
-            "Act now".to_owned(),
-            theme::RED,
+            label.to_owned(),
+            col,
             format!("{}{mute_note}", parts.join(" · ")),
         )
     } else if t.risk_critical > 0 {
         (
-            "Act now".to_owned(),
-            theme::RED,
+            label.to_owned(),
+            col,
             format!("critical device risk{mute_note}"),
         )
     } else if flagged > 0 || active_count > 0 {
@@ -141,26 +149,26 @@ fn verdict_for(
             parts.push(format!("{} {findings_word}", active_count));
         }
         (
-            "Check".to_owned(),
-            theme::AMBER,
+            label.to_owned(),
+            col,
             format!("{}{mute_note}", parts.join(" · ")),
         )
     } else if t.risk_watch > 0 {
         (
-            "Watch".to_owned(),
-            theme::CYAN,
+            label.to_owned(),
+            col,
             format!("{} {dev_word} to glance at{mute_note}", t.risk_watch),
         )
     } else {
         (
-            "All clear".to_owned(),
-            theme::LIME,
+            label.to_owned(),
+            col,
             format!("No active findings{mute_note}"),
         )
     }
 }
 
-fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiState) {
+fn draw_vitals(ui: &mut Ui, painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &mut UiState) {
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
         Stroke::new(1.0, theme::BORDER),
@@ -337,6 +345,18 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
                         theme::sans_md(11.0),
                         verdict_col,
                     );
+                    let cta = Rect::from_min_size(
+                        Pos2::new(x - 4.0, cy + 33.0 - 14.0),
+                        Vec2::new(cw + 8.0, 20.0),
+                    );
+                    let cta_resp = ui.interact(cta, egui::Id::new("verdict-cta"), Sense::click());
+                    cta_resp.clone().on_hover_text("Open Threats filtered to critical findings");
+                    if cta_resp.clicked() {
+                        state.view = View::Threats;
+                        state.threat_search.clear();
+                        state.threat_severity = Some(Severity::Critical);
+                        state.show_muted_findings = true;
+                    }
                 }
             }
         }

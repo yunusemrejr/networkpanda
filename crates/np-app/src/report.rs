@@ -3,7 +3,7 @@
 //! requests, so it can be attached to a ticket or opened offline.
 
 use crate::profile::Profile;
-use np_core::model::{Finding, RiskLevel, Severity, Snapshot};
+use np_core::model::{Finding, RiskLevel, Severity, Snapshot, Totals};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -124,6 +124,26 @@ fn finding_device(f: &Finding, profile: &Profile) -> String {
     f.device_name.clone()
 }
 
+pub(crate) fn verdict_label(
+    t: &Totals,
+    crit_active: usize,
+    high_active: usize,
+    active_count: usize,
+) -> (&'static str, &'static str, String) {
+    let flagged = t.risk_critical + t.risk_suspicious;
+    if crit_active > 0 || high_active > 0 {
+        ("Act now", "critical", "critical findings active".to_owned())
+    } else if t.risk_critical > 0 {
+        ("Act now", "critical", "critical device risk".to_owned())
+    } else if flagged > 0 || active_count > 0 {
+        ("Check", "warn", "flagged devices or findings".to_owned())
+    } else if t.risk_watch > 0 {
+        ("Watch", "watch", "watch devices".to_owned())
+    } else {
+        ("All clear", "ok", "no findings".to_owned())
+    }
+}
+
 fn verdict(snap: &Snapshot, profile: &Profile) -> (String, &'static str, String) {
     let muted: usize = snap
         .findings
@@ -159,15 +179,34 @@ fn verdict(snap: &Snapshot, profile: &Profile) -> (String, &'static str, String)
     } else {
         "No active findings".to_owned()
     };
-    if crit > 0 || high > 0 {
-        ("Act now".to_owned(), "critical", detail)
-    } else if !active.is_empty() {
-        ("Check".to_owned(), "warn", detail)
-    } else if snap.totals.risk_watch > 0 {
-        ("Watch".to_owned(), "watch", detail)
-    } else {
-        ("All clear".to_owned(), "ok", detail)
-    }
+    let (label, class, reason) = verdict_label(&snap.totals, crit, high, active.len());
+    let final_detail = match reason.as_str() {
+        "critical device risk" => {
+            if muted > 0 {
+                format!("critical device risk · {muted} muted")
+            } else {
+                "critical device risk".to_owned()
+            }
+        }
+        "flagged devices or findings" if active.is_empty() => {
+            if muted > 0 {
+                format!("suspicious device risk · {muted} muted")
+            } else {
+                "suspicious device risk".to_owned()
+            }
+        }
+        "watch devices" => {
+            let w = snap.totals.risk_watch;
+            let s = if w == 1 { "" } else { "s" };
+            let mut d = format!("{w} watch device{s}");
+            if muted > 0 {
+                d.push_str(&format!(" · {muted} muted"));
+            }
+            d
+        }
+        _ => detail.clone(),
+    };
+    (label.to_owned(), class, final_detail)
 }
 
 fn severity_class(sev: Severity) -> &'static str {
@@ -200,7 +239,7 @@ pub fn report_html(snap: &Snapshot, profile: &Profile) -> String {
 <title>networkpanda incident report</title>
 <style>
 :root{--bg:#120d14;--panel:#19121c;--panel2:#1e1521;--border:#3a2a3e;--text:#f2ebe6;--dim:#c4b3bd;--faint:#9a8492;--lime:#d3f36a;--copper:#ff8e63;--ok:#a6dc7a;--watch:#8cb8e8;--amber:#f2c14e;--high:#ff7a5c;--red:#ff5c7a;--violet:#b49bf2}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Archivo",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif /* offline report: Archivo not bundled, system fallback */}
 .wrap{max-width:1100px;margin:0 auto;padding:36px 28px 64px}
 header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;border-bottom:1px solid var(--border);padding-bottom:20px;margin-bottom:24px}
 h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px}h2{font-size:16px;margin:32px 0 12px;letter-spacing:.01em}
@@ -291,7 +330,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
 
     out.push_str("<h2>What needs attention</h2>");
     if active.is_empty() {
-        out.push_str("<p class=\"muted\">No active findings. The network looks normal at the time of capture.</p>");
+        out.push_str("<p class=\"muted\">No active findings in this snapshot.</p>");
     }
     for f in &active {
         let cls = severity_class(f.severity);
@@ -546,6 +585,29 @@ mod tests {
     use super::*;
     use crate::gui::Backend;
     use crate::preview::PreviewBackend;
+
+    #[test]
+    fn critical_device_risk_without_findings_is_act_now_not_all_clear() {
+        let mut snap = Snapshot::default();
+        snap.totals.risk_critical = 1;
+        snap.findings.clear();
+        let profile = Profile::default();
+        let (label, class, _) = verdict(&snap, &profile);
+        assert_eq!(label, "Act now");
+        assert_eq!(class, "critical");
+    }
+
+    #[test]
+    fn low_severity_finding_with_critical_device_risk_is_act_now_on_both_surfaces() {
+        let mut t = Totals::default();
+        t.risk_critical = 1;
+        let (label, class, reason) = verdict_label(&t, 0, 0, 1);
+        assert_eq!(label, "Act now");
+        assert_eq!(class, "critical");
+        assert_eq!(reason, "critical device risk");
+        let ov = crate::gui::views::overview::verdict_for(&t, 0, 0, 1, "");
+        assert_eq!(ov.0, "Act now");
+    }
 
     #[test]
     fn html_escapes_untrusted_text() {

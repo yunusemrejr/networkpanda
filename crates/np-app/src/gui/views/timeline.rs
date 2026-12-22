@@ -755,7 +755,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 if y + 20.0 > text_bottom {
                     break;
                 }
-                status_dot(&painter, Pos2::new(left + 4.0, y + 6.5), theme::SKY, false);
+                painter.text(
+                    Pos2::new(left + 4.0, y + 2.0),
+                    Align2::LEFT_TOP,
+                    "·",
+                    theme::sans(11.5),
+                    theme::DIM,
+                );
                 painter.text(
                     Pos2::new(left + 16.0, y),
                     Align2::LEFT_TOP,
@@ -835,7 +841,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             if y + 20.0 > text_bottom {
                 break;
             }
-            status_dot(&painter, Pos2::new(left + 4.0, y + 6.5), theme::CYAN, false);
+            painter.text(
+                Pos2::new(left + 4.0, y + 2.0),
+                Align2::LEFT_TOP,
+                "·",
+                theme::sans(11.5),
+                theme::DIM,
+            );
             painter.text(
                 Pos2::new(left + 16.0, y),
                 Align2::LEFT_TOP,

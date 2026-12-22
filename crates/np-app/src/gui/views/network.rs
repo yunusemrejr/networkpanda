@@ -424,6 +424,9 @@ fn draw_map(
         if hovered {
             hovered_node = Some(d);
         }
+        if resp.clicked() {
+            state.selected_device = Some(d.ip);
+        }
         let selected = focus_ip == Some(d.ip);
         let dimmed = focus_ip.is_some() && !selected;
         let name = state.device_label(d);

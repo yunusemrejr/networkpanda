@@ -394,7 +394,7 @@ fn draw_table(
             Align2::CENTER_CENTER,
             w::fit_text(painter, sub, &theme::sans(11.0), content.width() - 20.0),
             theme::sans(11.0),
-            theme::FAINT,
+            theme::DIM,
         );
         return;
     }
