@@ -323,6 +323,8 @@ struct App {
     snap: Snapshot,
     state: UiState,
     auto_next: Option<Instant>,
+    manual_scan_pending: bool,
+    prev_busy: bool,
     last_fetch: Instant,
     shot: Option<ShotState>,
     ml_rate: f32,
@@ -385,6 +387,8 @@ impl App {
             snap,
             state,
             auto_next: auto_interval.map(|s| Instant::now() + Duration::from_secs(s)),
+            manual_scan_pending: false,
+            prev_busy: false,
             last_fetch: Instant::now(),
             shot,
             ml_rate: 0.0,
@@ -552,6 +556,7 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(Key::S)) && !self.snap.scan.running {
             self.backend.request_scan();
+            self.manual_scan_pending = true;
             self.state.toast("Network scan started");
             self.last_fetch = Instant::now() - Duration::from_secs(1);
         }
@@ -584,12 +589,14 @@ impl App {
                     self.state.toast("Scan already running");
                 } else {
                     self.backend.request_scan();
+                    self.manual_scan_pending = true;
                     self.state.toast("Network scan started");
                 }
             }
             CancelScan => {
                 if self.snap.scan.running {
                     self.backend.request_scan_cancel();
+                    self.manual_scan_pending = true;
                     self.state.toast("Cancelling scan…");
                 }
             }
@@ -767,6 +774,7 @@ impl App {
     }
 
     fn pump_auto_rescan(&mut self, ctx: &egui::Context) {
+        self.settle_manual_scan();
         let Some(deadline) = self.auto_next else { return };
         let now = Instant::now();
         if now < deadline {
@@ -782,6 +790,20 @@ impl App {
         }
         self.backend.request_scan();
         self.auto_next = secs.map(|s| now + Duration::from_secs(s));
+    }
+
+    /// A manual scan (or cancel) just finished: restart the auto-rescan window
+    /// so it cannot fire again right after user-initiated work.
+    fn settle_manual_scan(&mut self) -> bool {
+        if !self.manual_scan_pending || self.backend.scan_busy_signal() {
+            return false;
+        }
+        self.manual_scan_pending = false;
+        match self.backend.auto_rescan_secs() {
+            Some(secs) => self.auto_next = Some(Instant::now() + Duration::from_secs(secs)),
+            None => self.auto_next = None,
+        }
+        true
     }
 }
 
@@ -821,6 +843,17 @@ impl eframe::App for App {
             self.state.toast(format!("Could not save profile · {e}"));
         }
         self.update_shot(&ctx);
+        let busy_now = self.backend.scan_busy_signal();
+        if busy_now && !self.prev_busy {
+            // A scan started early (before the auto-rescan deadline) is manual
+            // or startup work; record it so its completion restarts the window.
+            if let Some(d) = self.auto_next {
+                if Instant::now() < d {
+                    self.manual_scan_pending = true;
+                }
+            }
+        }
+        self.prev_busy = busy_now;
         self.pump_auto_rescan(&ctx);
         let busy = self.backend.scan_busy_signal();
         if busy {
@@ -1973,3 +2006,42 @@ mod rate_tests {
         assert_eq!(next_ml_rate(r2, 0.5, 300, 100), Some(0.0));
     }
 }
+
+#[cfg(test)]
+mod auto_scan_tests {
+    use super::*;
+
+    #[test]
+    fn manual_scan_completion_restarts_auto_rescan_window() {
+        struct FakeBackend;
+        impl Backend for FakeBackend {
+            fn snapshot(&self) -> Snapshot {
+                Default::default()
+            }
+            fn request_scan(&self) {}
+            fn scan_busy_signal(&self) -> bool {
+                false
+            }
+            fn auto_rescan_secs(&self) -> Option<u64> {
+                Some(300)
+            }
+        }
+        let saved = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut app = App::new(
+            Box::new(FakeBackend),
+            GuiOptions::default(),
+            saved,
+            failed,
+        );
+        app.manual_scan_pending = true;
+        app.auto_next = Some(Instant::now() - Duration::from_secs(1));
+        assert!(app.settle_manual_scan());
+        let window = app.auto_next.expect("window restarted");
+        assert!(window > Instant::now());
+        assert!(window - Instant::now() < Duration::from_secs(300));
+        // Idempotent: a second settle without a new manual scan changes nothing.
+        assert!(!app.settle_manual_scan());
+    }
+}
+

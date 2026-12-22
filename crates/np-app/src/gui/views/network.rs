@@ -917,11 +917,10 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
             theme::MAGENTA,
         ),
     ];
-    for (name, trees, acc, col) in models {
+    for (name, trees, acc, _col) in models {
         if y + row_h > content.bottom() {
             break;
         }
-        status_dot(painter, Pos2::new(left + 4.0, y + 7.0), col, false);
         let meta = format!(
             "{} · {} trees · {:.0}% fit",
             name,

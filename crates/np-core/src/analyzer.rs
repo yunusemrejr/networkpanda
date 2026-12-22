@@ -2232,7 +2232,7 @@ impl Analyzer {
                     meaning: "This device is probing other machines for open services — compromised devices often do this to spread."
                         .to_owned(),
                     advice: format!(
-                        "Isolate {} from the rest of the network, then check its firmware and admin password.",
+                        "Review {}: check its firmware and admin password, and isolate it from the network if it cannot be trusted.",
                         dv.name
                     ),
                     first_seen: now,
@@ -2324,7 +2324,7 @@ impl Analyzer {
                     meaning: "Long random-looking subdomains in DNS can hide a command-and-control tunnel."
                         .to_owned(),
                     advice: format!(
-                        "Block outbound DNS from {} except to your router or resolver, then inspect the device.",
+                        "Review outbound DNS from {}: allow only your router or resolver, then inspect the device.",
                         dv.name
                     ),
                     first_seen: now,
@@ -2509,12 +2509,12 @@ impl Analyzer {
             let (kind, title) = match f.category.as_str() {
                 "exfil" => {
                     if f.severity.rank() >= Severity::Critical.rank() {
-                        ("investigate", format!("Isolate {name}"))
+                        ("investigate", format!("Review upload from {name}"))
                     } else {
                         ("block", format!("Check upload from {name}"))
                     }
                 }
-                "scan" => ("block", format!("Isolate {name}")),
+                "scan" => ("block", format!("Review port scan from {name}")),
                 "dns" => ("secure", format!("Restrict DNS on {name}")),
                 "exposure" => ("secure", f.title.clone()),
                 "anomaly" => ("watch", format!("Watch {name}")),

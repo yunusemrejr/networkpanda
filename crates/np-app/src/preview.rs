@@ -1689,7 +1689,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
                 .to_owned(),
             meaning: "This device is actively looking for open services on other machines — compromised cameras often do this to spread."
                 .to_owned(),
-            advice: "Isolate IPC-001 from the rest of the LAN, then check its firmware and admin password."
+            advice: "Review IPC-001: check its firmware and admin password, and isolate it from the LAN if it cannot be trusted."
                 .to_owned(),
             first_seen: started + 1_200.0,
             last_seen: now - 8.0,
@@ -1707,7 +1707,7 @@ fn build_findings(now: f64, started: f64) -> Vec<Finding> {
                 .to_owned(),
             meaning: "DNS tunneling hides a command-and-control channel inside normal-looking DNS queries."
                 .to_owned(),
-            advice: "Block outbound DNS from IoT devices except to your resolver, and investigate IPC-001."
+            advice: "Review outbound DNS from IoT devices: allow only your resolver, and inspect IPC-001."
                 .to_owned(),
             first_seen: started + 900.0,
             last_seen: now - 14.0,
@@ -1780,7 +1780,7 @@ fn build_recommendations() -> Vec<Recommendation> {
             priority: 0,
             kind: "investigate".to_owned(),
             severity: Severity::Critical,
-            title: "Isolate IPC-001 now".to_owned(),
+            title: "Review IPC-001 now".to_owned(),
             body: "The camera at 192.168.140.201 scanned your LAN, tunnelled DNS and uploaded 62 MB. Disconnect it and check its firmware."
                 .to_owned(),
             device_ip: Some(IPC),
@@ -1790,7 +1790,7 @@ fn build_recommendations() -> Vec<Recommendation> {
             priority: 1,
             kind: "block".to_owned(),
             severity: Severity::High,
-            title: "Block IPC-001 outbound traffic".to_owned(),
+            title: "Review IPC-001 outbound traffic".to_owned(),
             body: "Restrict IPC-001 to local traffic only — it has no reason to query tunnel.example or reach file-sharing sites."
                 .to_owned(),
             device_ip: Some(IPC),

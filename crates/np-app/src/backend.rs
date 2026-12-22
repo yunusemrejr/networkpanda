@@ -25,6 +25,7 @@ pub struct EngineBackend {
     child: Arc<Mutex<Option<Child>>>,
     extra_cidrs: Arc<Vec<String>>,
     replay_mode: bool,
+    ml_ok: bool,
 }
 
 fn iface_is_virtual(name: &str) -> bool {
@@ -149,6 +150,11 @@ impl EngineBackend {
             })
             .map_err(|e| format!("could not start capture thread: {e}"))?;
 
+        let ml_ok = {
+            let a = shared.lock().unwrap_or_else(|p| p.into_inner());
+            !a.ml_is_null()
+        };
+
         Ok(Self {
             shared,
             scan_busy: Arc::new(AtomicBool::new(false)),
@@ -159,6 +165,7 @@ impl EngineBackend {
             child: child_slot,
             extra_cidrs: extra,
             replay_mode: false,
+            ml_ok,
         })
     }
 
@@ -199,6 +206,11 @@ impl EngineBackend {
             })
             .map_err(|e| format!("could not start replay thread: {e}"))?;
 
+        let ml_ok = {
+            let a = shared.lock().unwrap_or_else(|p| p.into_inner());
+            !a.ml_is_null()
+        };
+
         Ok(Self {
             shared,
             scan_busy: Arc::new(AtomicBool::new(false)),
@@ -209,6 +221,7 @@ impl EngineBackend {
             child: child_slot,
             extra_cidrs: extra,
             replay_mode: true,
+            ml_ok,
         })
     }
 
@@ -254,10 +267,9 @@ impl Backend for EngineBackend {
     }
 
     fn ml_healthy(&self) -> bool {
-        match self.shared.lock() {
-            Ok(a) => !a.ml_is_null(),
-            Err(p) => !p.into_inner().ml_is_null(),
-        }
+        // Health cached at construction: the engine degrades to a null no-op
+        // engine at init and never recovers, so no lock at startup time.
+        self.ml_ok
     }
 
     fn auto_rescan_secs(&self) -> Option<u64> {
