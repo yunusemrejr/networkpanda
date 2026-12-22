@@ -209,8 +209,7 @@ h3{font-size:14px;margin:0 0 6px}.muted{color:var(--dim)}.faint{color:var(--fain
 .verdict{font-size:26px;font-weight:700;letter-spacing:-.02em}.verdict.critical{color:var(--red)}.verdict.warn{color:var(--amber)}.verdict.watch{color:var(--lime)}.verdict.ok{color:var(--ok)}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 8px}
 .card{background:var(--panel);border:1px solid var(--border);padding:14px 16px}.card .k{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.08em}.card .v{font-size:24px;font-weight:700;margin-top:4px}.card .s{font-size:12px;color:var(--dim);margin-top:4px}
-.finding{background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--faint);padding:14px 16px;margin:0 0 10px}
-.finding.crit{border-left-color:var(--red)}.finding.high{border-left-color:var(--high)}.finding.med{border-left-color:var(--amber)}.finding.low{border-left-color:#6fc7b8}.finding.info{border-left-color:var(--watch)}
+.finding{background:var(--panel);border:1px solid var(--border);padding:14px 16px;margin:0 0 10px}
 .badge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border:1px solid var(--border);margin-right:8px}
 .badge.crit{color:var(--red);border-color:rgba(255,92,122,.5)}.badge.high{color:var(--high);border-color:rgba(255,122,92,.5)}.badge.med{color:var(--amber);border-color:rgba(242,193,78,.5)}.badge.low{color:#6fc7b8;border-color:rgba(111,199,184,.5)}.badge.info{color:var(--watch);border-color:rgba(140,184,232,.5)}
 .label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);padding:8px 12px;margin-top:4px}

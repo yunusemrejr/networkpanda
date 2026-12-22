@@ -766,6 +766,8 @@ pub struct Analyzer {
     global_buckets: BTreeMap<i64, DevBucket>,
     packets_seen: u64,
     bytes_seen: u64,
+    packets_v6: u64,
+    bytes_v6: u64,
     dropped: u64,
     findings: HashMap<String, Finding>,
     resolved_findings: VecDeque<Finding>,
@@ -782,6 +784,10 @@ pub struct Analyzer {
 }
 
 impl Analyzer {
+    pub fn ml_is_null(&self) -> bool {
+        self.ml.is_null()
+    }
+
     pub fn new(ctx: NetworkContext, replay: bool, seed: u32) -> Self {
         let now = wall_unix();
         let ml = MlEngine::new(seed)
@@ -803,6 +809,8 @@ impl Analyzer {
             global_buckets: BTreeMap::new(),
             packets_seen: 0,
             bytes_seen: 0,
+            packets_v6: 0,
+            bytes_v6: 0,
             dropped: 0,
             findings: HashMap::new(),
             resolved_findings: VecDeque::new(),
@@ -1115,6 +1123,13 @@ impl Analyzer {
             }
         }
 
+        if pkt.ip_version == 6 {
+            // IPv6 is parsed but not yet analysed (IPv4-only engine); count it
+            // honestly instead of dropping the traffic silently.
+            self.packets_v6 = self.packets_v6.saturating_add(1);
+            self.bytes_v6 = self.bytes_v6.saturating_add(wire);
+        }
+
         let Some(src) = pkt.src_v4() else {
             self.maybe_tick(ts);
             return;
@@ -1226,7 +1241,10 @@ impl Analyzer {
         let device_ip = self.flows.get(&key).map(|f| f.device_ip).unwrap_or(src);
 
         let classify_now = {
-            let flow = self.flows.get_mut(&key).expect("flow inserted above"); // invariant: inserted just above
+            let Some(flow) = self.flows.get_mut(&key) else {
+                self.maybe_tick(ts);
+                return;
+            };
             let from_initiator = src == flow.init_src_ip
                 && pkt.src_port == flow.init_src_port
                 && dst == flow.init_dst_ip
@@ -1663,7 +1681,7 @@ impl Analyzer {
                 upload_ratio.clamp(0.0, 1.0),
                 (new_flows as f32 / 50.0).clamp(0.0, 100.0),
             ];
-            let dev = self.devices.get_mut(&ip).expect("device exists"); // invariant: ensure_device ran above
+            let Some(dev) = self.devices.get_mut(&ip) else { continue; };
             if let Some(det) = dev.anomaly.as_mut() {
                 let score = det.update(&x);
                 dev.anomaly_score = score;
@@ -1721,8 +1739,7 @@ impl Analyzer {
                     }
                 }
             }
-            {
-                let dev = self.devices.get(&ip).expect("device exists"); // invariant: device set earlier in this tick
+            if let Some(dev) = self.devices.get(&ip) {
                 total_bytes = dev.bytes_down.saturating_add(dev.bytes_up);
                 up_bytes = dev.bytes_up;
                 packets = dev.packets;
@@ -3041,7 +3058,7 @@ impl Analyzer {
             mbps: global_down + global_up,
         };
 
-        let status_line = if self.scan.running {
+        let mut status_line = if self.scan.running {
             format!("Scanning {}…", self.scan.subnets.join(", "))
         } else if self.replay {
             format!(
@@ -3057,6 +3074,12 @@ impl Analyzer {
                 self.capture.iface.as_deref().unwrap_or("—")
             )
         };
+        if self.packets_v6 > 0 {
+            status_line.push_str(&format!(
+                " · {} IPv6 pkts unanalysed",
+                self.packets_v6
+            ));
+        }
 
         let device_count = devices.len();
         let _ = (flow_rows.len(), max_flows, self.seed);
@@ -3093,6 +3116,8 @@ impl Analyzer {
                 risk_ok,
                 findings_high,
                 findings_total,
+                ipv6_packets: self.packets_v6,
+                ipv6_bytes: self.bytes_v6,
             },
             ml,
             events,
@@ -3677,5 +3702,42 @@ mod tests {
             "device table grew to {}",
             a.devices.len()
         );
+    }
+
+    #[test]
+    fn ipv6_traffic_is_counted_but_not_analysed() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let peer = Ipv4Addr::new(198, 51, 100, 7);
+        let mut v4 = syn(now, local, peer, 443);
+        v4.caplen = 100;
+        v4.wirelen = 100;
+        a.on_packet(&v4);
+
+        let mut v6 = syn(now + 0.001, local, peer, 443);
+        v6.ip_version = 6;
+        v6.eth_type = 0x86dd;
+        v6.src_ip = [0u8; 16];
+        v6.src_ip[0] = 0xfe;
+        v6.src_ip[1] = 0x80;
+        v6.dst_ip = [0u8; 16];
+        v6.dst_ip[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        v6.caplen = 60;
+        v6.wirelen = 60;
+        a.on_packet(&v6);
+
+        let snap = a.snapshot();
+        assert_eq!(snap.totals.packets, 2, "wire packet count keeps every frame");
+        assert_eq!(snap.totals.bytes_total, 160);
+        assert_eq!(snap.totals.ipv6_packets, 1);
+        assert_eq!(snap.totals.ipv6_bytes, 60);
+        assert_eq!(snap.flows.len(), 1, "IPv6 must not open an IPv4 flow");
+        assert!(snap.status_line.contains("IPv6"));
+        let v6_dev = snap
+            .devices
+            .iter()
+            .any(|d| d.ip == Ipv4Addr::new(254, 128, 0, 0));
+        assert!(!v6_dev, "IPv6 source must not create a device");
     }
 }

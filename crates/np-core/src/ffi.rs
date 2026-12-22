@@ -278,6 +278,9 @@ pub fn capture_error_text_cstr(code: i32) -> &'static str {
 
 pub const NP_FLOW_CLASS_COUNT: usize = 15;
 pub const NP_DEV_CLASS_COUNT: usize = 11;
+// ABI sizes mirrored from cpp/np_ml.h (NP_FLOW_FEATURES_BYTES / NP_DEVICE_OBS_BYTES).
+pub const NP_FLOW_FEATURES_BYTES: usize = 84;
+pub const NP_DEVICE_OBS_BYTES: usize = 420;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -451,6 +454,10 @@ impl MlEngine {
     /// every call is a null-guarded no-op returning unknowns.
     pub fn null() -> Self {
         Self { raw: null_mut() }
+    }
+
+    pub fn is_null(&self) -> bool {
+        self.raw.is_null()
     }
 
     pub fn classify_flow(
@@ -646,5 +653,92 @@ mod tests {
         for code in -7..=0 {
             assert!(!capture_error_text(code).is_empty());
         }
+    }
+
+    #[test]
+    fn np_packet_abi_matches_c() {
+        // NP_PACKET_BYTES in c/np_capture.h; _Static_assert guards the C side.
+        assert_eq!(std::mem::size_of::<NpPacket>(), 320);
+        assert_eq!(std::mem::align_of::<NpPacket>(), 8);
+        assert_eq!(std::mem::offset_of!(NpPacket, ts_ns), 0);
+        assert_eq!(std::mem::offset_of!(NpPacket, caplen), 8);
+        assert_eq!(std::mem::offset_of!(NpPacket, wirelen), 12);
+        assert_eq!(std::mem::offset_of!(NpPacket, payload_len), 16);
+        assert_eq!(std::mem::offset_of!(NpPacket, tcp_seq), 20);
+        assert_eq!(std::mem::offset_of!(NpPacket, tcp_ack), 24);
+        assert_eq!(std::mem::offset_of!(NpPacket, src_port), 28);
+        assert_eq!(std::mem::offset_of!(NpPacket, dst_port), 30);
+        assert_eq!(std::mem::offset_of!(NpPacket, eth_type), 32);
+        assert_eq!(std::mem::offset_of!(NpPacket, tcp_window), 34);
+        assert_eq!(std::mem::offset_of!(NpPacket, tls_version), 36);
+        assert_eq!(std::mem::offset_of!(NpPacket, dns_qtype), 38);
+        assert_eq!(std::mem::offset_of!(NpPacket, ip_version), 40);
+        assert_eq!(std::mem::offset_of!(NpPacket, l4_proto), 41);
+        assert_eq!(std::mem::offset_of!(NpPacket, tcp_flags), 42);
+        assert_eq!(std::mem::offset_of!(NpPacket, ttl), 43);
+        assert_eq!(std::mem::offset_of!(NpPacket, src_mac), 44);
+        assert_eq!(std::mem::offset_of!(NpPacket, dst_mac), 50);
+        assert_eq!(std::mem::offset_of!(NpPacket, src_ip), 56);
+        assert_eq!(std::mem::offset_of!(NpPacket, dst_ip), 72);
+        assert_eq!(std::mem::offset_of!(NpPacket, arp_op), 88);
+        assert_eq!(std::mem::offset_of!(NpPacket, is_broadcast), 89);
+        assert_eq!(std::mem::offset_of!(NpPacket, is_multicast), 90);
+        assert_eq!(std::mem::offset_of!(NpPacket, dns_is_response), 91);
+        assert_eq!(std::mem::offset_of!(NpPacket, app_kind), 92);
+        assert_eq!(std::mem::offset_of!(NpPacket, _pad), 93);
+        assert_eq!(std::mem::offset_of!(NpPacket, app_data), 96);
+        assert_eq!(std::mem::offset_of!(NpPacket, app_extra), 224);
+    }
+
+    #[test]
+    fn ml_abi_matches_cpp() {
+        assert_eq!(std::mem::size_of::<FlowFeatures>(), NP_FLOW_FEATURES_BYTES);
+        assert_eq!(std::mem::align_of::<FlowFeatures>(), 4);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, l4_proto), 0);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, has_tls_sni), 1);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, has_http_host), 2);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, has_dns), 3);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, server_port), 4);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, client_port), 6);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, tcp_flags_seen), 8);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, handshake_complete), 9);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, rst_seen), 10);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, has_syn_only), 11);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, pkt_count), 12);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, ssh_banner), 14);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, has_app_name), 15);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, bytes_total), 16);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, pkts_fwd), 20);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, pkts_rev), 24);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, bytes_fwd), 28);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, bytes_rev), 32);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, payload_bytes), 36);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, duration_s), 40);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, pkts_per_s), 44);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, bytes_per_s), 48);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, avg_pkt_size), 52);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, fwd_rev_ratio), 56);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, payload_ratio), 60);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, ia_cv), 64);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, tls_version), 68);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, dns_qtype), 72);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, dns_query_count), 74);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, dns_name_entropy), 75);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, dns_name_len), 76);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, app_known_iot), 77);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, app_known_streaming), 78);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, app_known_chat), 79);
+        assert_eq!(std::mem::offset_of!(FlowFeatures, _pad), 80);
+        assert_eq!(std::mem::size_of::<DeviceObs>(), NP_DEVICE_OBS_BYTES);
+        assert_eq!(std::mem::align_of::<DeviceObs>(), 4);
+        assert_eq!(std::mem::offset_of!(DeviceObs, vendor), 0);
+        assert_eq!(std::mem::offset_of!(DeviceObs, hostname), 48);
+        assert_eq!(std::mem::offset_of!(DeviceObs, services), 128);
+        assert_eq!(std::mem::offset_of!(DeviceObs, open_ports), 320);
+        assert_eq!(std::mem::offset_of!(DeviceObs, n_open_ports), 384);
+        assert_eq!(std::mem::offset_of!(DeviceObs, ttl), 385);
+        assert_eq!(std::mem::offset_of!(DeviceObs, is_random_mac), 386);
+        assert_eq!(std::mem::offset_of!(DeviceObs, have_traffic), 387);
+        assert_eq!(std::mem::offset_of!(DeviceObs, traffic_profile), 388);
     }
 }

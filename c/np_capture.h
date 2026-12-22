@@ -91,6 +91,9 @@ typedef struct np_packet {
     char     app_extra[96];
 } np_packet_t;
 
+/* ABI guard: the Rust mirror in crates/np-core/src/ffi.rs must stay byte-compatible. */
+#define NP_PACKET_BYTES 320
+
 /* Called once per parsed packet. Return 0 to continue, non-zero to stop reading. */
 typedef int (*np_packet_cb)(const np_packet_t *pkt, void *user);
 

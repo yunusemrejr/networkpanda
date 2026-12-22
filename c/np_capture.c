@@ -10,6 +10,53 @@
 
 #include "np_capture.h"
 
+#include <assert.h>
+#include <stddef.h>
+
+_Static_assert(sizeof(np_packet_t) == NP_PACKET_BYTES,
+               "np_packet_t ABI drift: update NP_PACKET_BYTES and the Rust mirror");
+/* Field-offset guards mirror the Rust repr(C) mirror in crates/np-core/src/ffi.rs.
+ * Equal-sized field reordering inside np_packet_t keeps sizeof() green, so each
+ * offset the Rust side reads is pinned here. */
+#define NP_PKT_OFF(f) _Static_assert(offsetof(np_packet_t, f) == NP_PKT_OFF_##f, \
+                                    "np_packet_t field " #f " moved")
+#define NP_PKT_OFF_ts_ns 0
+#define NP_PKT_OFF_caplen 8
+#define NP_PKT_OFF_wirelen 12
+#define NP_PKT_OFF_payload_len 16
+#define NP_PKT_OFF_tcp_seq 20
+#define NP_PKT_OFF_tcp_ack 24
+#define NP_PKT_OFF_src_port 28
+#define NP_PKT_OFF_dst_port 30
+#define NP_PKT_OFF_eth_type 32
+#define NP_PKT_OFF_tcp_window 34
+#define NP_PKT_OFF_tls_version 36
+#define NP_PKT_OFF_dns_qtype 38
+#define NP_PKT_OFF_ip_version 40
+#define NP_PKT_OFF_l4_proto 41
+#define NP_PKT_OFF_tcp_flags 42
+#define NP_PKT_OFF_ttl 43
+#define NP_PKT_OFF_src_mac 44
+#define NP_PKT_OFF_dst_mac 50
+#define NP_PKT_OFF_src_ip 56
+#define NP_PKT_OFF_dst_ip 72
+#define NP_PKT_OFF_arp_op 88
+#define NP_PKT_OFF_is_broadcast 89
+#define NP_PKT_OFF_is_multicast 90
+#define NP_PKT_OFF_dns_is_response 91
+#define NP_PKT_OFF_app_kind 92
+#define NP_PKT_OFF__pad 93
+#define NP_PKT_OFF_app_data 96
+#define NP_PKT_OFF_app_extra 224
+NP_PKT_OFF(ts_ns); NP_PKT_OFF(caplen); NP_PKT_OFF(wirelen); NP_PKT_OFF(payload_len);
+NP_PKT_OFF(tcp_seq); NP_PKT_OFF(tcp_ack); NP_PKT_OFF(src_port); NP_PKT_OFF(dst_port);
+NP_PKT_OFF(eth_type); NP_PKT_OFF(tcp_window); NP_PKT_OFF(tls_version); NP_PKT_OFF(dns_qtype);
+NP_PKT_OFF(ip_version); NP_PKT_OFF(l4_proto); NP_PKT_OFF(tcp_flags); NP_PKT_OFF(ttl);
+NP_PKT_OFF(src_mac); NP_PKT_OFF(dst_mac); NP_PKT_OFF(src_ip); NP_PKT_OFF(dst_ip);
+NP_PKT_OFF(arp_op); NP_PKT_OFF(is_broadcast); NP_PKT_OFF(is_multicast);
+NP_PKT_OFF(dns_is_response); NP_PKT_OFF(app_kind); NP_PKT_OFF(_pad);
+NP_PKT_OFF(app_data); NP_PKT_OFF(app_extra);
+
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>

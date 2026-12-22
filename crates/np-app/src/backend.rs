@@ -24,6 +24,7 @@ pub struct EngineBackend {
     capture_thread: Mutex<Option<JoinHandle<()>>>,
     child: Arc<Mutex<Option<Child>>>,
     extra_cidrs: Arc<Vec<String>>,
+    replay_mode: bool,
 }
 
 fn iface_is_virtual(name: &str) -> bool {
@@ -157,6 +158,7 @@ impl EngineBackend {
             capture_thread: Mutex::new(Some(capture_thread)),
             child: child_slot,
             extra_cidrs: extra,
+            replay_mode: false,
         })
     }
 
@@ -206,6 +208,7 @@ impl EngineBackend {
             capture_thread: Mutex::new(Some(capture_thread)),
             child: child_slot,
             extra_cidrs: extra,
+            replay_mode: true,
         })
     }
 
@@ -248,6 +251,21 @@ impl EngineBackend {
 impl Backend for EngineBackend {
     fn scan_busy_signal(&self) -> bool {
         self.is_scan_running()
+    }
+
+    fn ml_healthy(&self) -> bool {
+        match self.shared.lock() {
+            Ok(a) => !a.ml_is_null(),
+            Err(p) => !p.into_inner().ml_is_null(),
+        }
+    }
+
+    fn auto_rescan_secs(&self) -> Option<u64> {
+        if self.replay_mode {
+            None
+        } else {
+            Some(300)
+        }
     }
 
     fn snapshot(&self) -> Snapshot {

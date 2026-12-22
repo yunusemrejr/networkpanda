@@ -1607,6 +1607,8 @@ impl Backend for PreviewBackend {
                 risk_ok,
                 findings_high,
                 findings_total,
+                ipv6_packets: 0,
+                ipv6_bytes: 0,
             },
             ml,
             events,

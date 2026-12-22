@@ -90,27 +90,33 @@ Device aliases and muted findings are saved locally in
 ## CLI
 
 ```
-networkpanda [OPTIONS]
+USAGE:
+    ./run.sh [OPTIONS]
+    networkpanda [OPTIONS]
 
-MODES
-  (default)             Live capture on the active interface
-  --demo                Simulated network for exploring without capture
-  --replay <FILE>       Analyze a saved capture file (.pcap or .pcapng)
+MODES:
+    (default)             Live capture on the active interface
+    --demo                Simulated network for exploring without capture
+    --replay <FILE.pcap>  Analyze a saved capture file
 
-OPTIONS
-  --iface <NAME>        Capture interface (default: auto)
-  --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-  --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
-  --device <IP>         Select this device at startup
-  --query <TEXT>        Pre-fill the device/traffic search
-  --screenshot <PNG>    Save one frame to PNG and exit
-  --delay-ms <MS>       Screenshot settle delay (default 1200)
-  --seconds <N>         Live capture duration for --json headless runs
-  --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
-  --scan-only           Run one LAN scan, print the result and exit
-  --seed <N>            Deterministic engine seed
-  -h, --help            Show this help
-  -V, --version         Show version
+OPTIONS:
+    --iface <NAME>        Capture interface (default: auto)
+    --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
+    --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
+    --device <IP>         Select this device at startup
+    --query <TEXT>        Pre-fill the device/traffic search
+    --screenshot <PNG>    Save one frame to PNG and exit
+    --delay-ms <MS>       Screenshot settle delay (default 1200)
+    --seconds <N>         Live capture duration for --json headless runs
+    --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
+    --scan-only           Run one LAN scan, print the result and exit
+    --seed <N>            Deterministic engine seed
+    -h, --help            Show this help
+    -V, --version         Show version
+
+KEYS:
+    1-6 views   S scan network   / search   Ctrl K command palette
+    Space pause live view   ? help   Esc clear flow/filter/selection
 ```
 
 Headless examples:

@@ -345,6 +345,8 @@ pub struct Totals {
     pub risk_ok: usize,
     pub findings_high: usize,
     pub findings_total: usize,
+    pub ipv6_packets: u64,
+    pub ipv6_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

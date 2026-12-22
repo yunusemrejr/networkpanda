@@ -35,3 +35,20 @@ Medium:
 10. docs/*.png stale after UI changes; README CLI matrix verify line-by-line vs ./run.sh --help.
 11. Robustness checks: corrupt NP_PROFILE json, NP_DUMPCAP=/nonexistent fallback, truncated pcap nonzero exit + message, Ctrl-C clean exit.
 12. dumpcap live-capture availability unverified headless; fallbacks testable headless.
+
+## After improvements (re-baseline 2026-12-22)
+
+Benchmark pcap regenerated (`/tmp/bench.pcap`, 50k frames) so old-pcap figures do
+not compare; warm-run set below is the comparison set.
+
+| Aspect | After | How measured |
+| --- | --- | --- |
+| Native+Rust suites | all green | `scripts/check.sh` exit 0; `cargo test --workspace` 42 + 31 passed |
+| Release binary | 16,151,600 bytes (+8,576 B vs baseline) | `ls -l target/release/networkpanda` |
+| `./run.sh --demo --json` | exit 0, valid JSON 110,428 bytes, Snapshot keys present | `/tmp/demo_final.json` |
+| Screenshots per view | all exit 0: overview 274,389 B / devices 233,367 / traffic 219,686 / threats 193,746 / network 203,435 / timeline 205,580 | `./run.sh --demo --view <v> --screenshot` |
+| Min window 800x600 per view | all exit 0 under `NP_WINDOW_SIZE=800x600`; five views 800x600 px, network+timeline 1000x750 px (>= min, exit 0) | `NP_WINDOW_SIZE=800x600 ./run.sh --demo --view <v> --screenshot` |
+| Replay benchmark warm | wall 0.46/0.46/0.46 s, peak RSS ~64.0-64.2 MB, 50k frames | `/usr/bin/time -v ./run.sh --replay /tmp/bench.pcap --json` x3 warm (after ABI guards; pre-guard set 0.46/0.47/0.48, RSS ~63.6-63.8) |
+
+Not re-verified: paused-demo idle CPU (GUI launches stopped per instruction mid-verification);
+docs/*.png still 2026-12-21 mtimes (regeneration deferred, GUI launches stopped).

@@ -3,6 +3,7 @@
 use np_app::backend::EngineBackend;
 use np_app::gui::{self, Backend, GuiOptions, View};
 use np_app::preview::PreviewBackend;
+use np_core::ffi;
 use np_core::scanner::{self, ScanOptions};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -349,6 +350,13 @@ fn main() {
         }
     };
 
+    for notice in startup_self_check(backend.as_ref()) {
+        startup_notice = Some(match startup_notice.take() {
+            Some(prev) => format!("{prev} {notice}"),
+            None => notice,
+        });
+    }
+
     let options = GuiOptions {
         start_view: cli.view,
         screenshot: cli.screenshot,
@@ -361,4 +369,21 @@ fn main() {
         eprintln!("networkpanda: GUI failed: {e}");
         std::process::exit(1);
     }
+}
+
+/// Bounded startup self-check: surface a broken backend engine or unsupported
+/// capture linktypes before the console opens, instead of failing mid-session.
+fn startup_self_check(backend: &dyn Backend) -> Vec<String> {
+    let mut notices = Vec::new();
+    if !backend.ml_healthy() {
+        notices.push("ML engine failed to start; classification disabled.".to_owned());
+    }
+    for lt in [1u32, 113, 276] {
+        if !ffi::check_linktype(lt) {
+            notices.push(format!(
+                "capture linktype {lt} unsupported; some captures may fail."
+            ));
+        }
+    }
+    notices
 }

@@ -20,6 +20,15 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#include <cstddef>
+#define NP_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#include <stddef.h>
+#include <assert.h>
+#define NP_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+#ifdef __cplusplus
 extern "C" {
 #endif
 
@@ -129,6 +138,79 @@ typedef struct np_device_obs {
                                     [6] unique_peers / 50 0..1
                                     [7] new_flows_per_s / 10 0..1 */
 } np_device_obs_t;
+
+/* ABI guards: the Rust mirrors in crates/np-core/src/ffi.rs must stay byte-compatible. */
+#define NP_FLOW_FEATURES_BYTES 84
+#define NP_DEVICE_OBS_BYTES 420
+NP_STATIC_ASSERT(sizeof(np_flow_features_t) == NP_FLOW_FEATURES_BYTES,
+              "np_flow_features_t ABI drift");
+NP_STATIC_ASSERT(sizeof(np_device_obs_t) == NP_DEVICE_OBS_BYTES,
+              "np_device_obs_t ABI drift");
+/* Field-offset guards mirror the Rust repr(C) mirrors in crates/np-core/src/ffi.rs.
+ * Equal-sized field reordering keeps sizeof() green, so every offset the Rust
+ * side reads is pinned here. */
+#define NP_FF_OFF(f) NP_STATIC_ASSERT(offsetof(np_flow_features_t, f) == NP_FF_OFF_##f, \
+                                   "np_flow_features_t field " #f " moved")
+#define NP_FF_OFF_l4_proto 0
+#define NP_FF_OFF_has_tls_sni 1
+#define NP_FF_OFF_has_http_host 2
+#define NP_FF_OFF_has_dns 3
+#define NP_FF_OFF_server_port 4
+#define NP_FF_OFF_client_port 6
+#define NP_FF_OFF_tcp_flags_seen 8
+#define NP_FF_OFF_handshake_complete 9
+#define NP_FF_OFF_rst_seen 10
+#define NP_FF_OFF_has_syn_only 11
+#define NP_FF_OFF_pkt_count 12
+#define NP_FF_OFF_ssh_banner 14
+#define NP_FF_OFF_has_app_name 15
+#define NP_FF_OFF_bytes_total 16
+#define NP_FF_OFF_pkts_fwd 20
+#define NP_FF_OFF_pkts_rev 24
+#define NP_FF_OFF_bytes_fwd 28
+#define NP_FF_OFF_bytes_rev 32
+#define NP_FF_OFF_payload_bytes 36
+#define NP_FF_OFF_duration_s 40
+#define NP_FF_OFF_pkts_per_s 44
+#define NP_FF_OFF_bytes_per_s 48
+#define NP_FF_OFF_avg_pkt_size 52
+#define NP_FF_OFF_fwd_rev_ratio 56
+#define NP_FF_OFF_payload_ratio 60
+#define NP_FF_OFF_ia_cv 64
+#define NP_FF_OFF_tls_version 68
+#define NP_FF_OFF_dns_qtype 72
+#define NP_FF_OFF_dns_query_count 74
+#define NP_FF_OFF_dns_name_entropy 75
+#define NP_FF_OFF_dns_name_len 76
+#define NP_FF_OFF_app_known_iot 77
+#define NP_FF_OFF_app_known_streaming 78
+#define NP_FF_OFF_app_known_chat 79
+#define NP_FF_OFF__pad 80
+NP_FF_OFF(l4_proto); NP_FF_OFF(has_tls_sni); NP_FF_OFF(has_http_host); NP_FF_OFF(has_dns);
+NP_FF_OFF(server_port); NP_FF_OFF(client_port); NP_FF_OFF(tcp_flags_seen);
+NP_FF_OFF(handshake_complete); NP_FF_OFF(rst_seen); NP_FF_OFF(has_syn_only);
+NP_FF_OFF(pkt_count); NP_FF_OFF(ssh_banner); NP_FF_OFF(has_app_name);
+NP_FF_OFF(bytes_total); NP_FF_OFF(pkts_fwd); NP_FF_OFF(pkts_rev); NP_FF_OFF(bytes_fwd);
+NP_FF_OFF(bytes_rev); NP_FF_OFF(payload_bytes); NP_FF_OFF(duration_s);
+NP_FF_OFF(pkts_per_s); NP_FF_OFF(bytes_per_s); NP_FF_OFF(avg_pkt_size);
+NP_FF_OFF(fwd_rev_ratio); NP_FF_OFF(payload_ratio); NP_FF_OFF(ia_cv);
+NP_FF_OFF(tls_version); NP_FF_OFF(dns_qtype); NP_FF_OFF(dns_query_count);
+NP_FF_OFF(dns_name_entropy); NP_FF_OFF(dns_name_len); NP_FF_OFF(app_known_iot);
+NP_FF_OFF(app_known_streaming); NP_FF_OFF(app_known_chat); NP_FF_OFF(_pad);
+#define NP_DO_OFF(f) NP_STATIC_ASSERT(offsetof(np_device_obs_t, f) == NP_DO_OFF_##f, \
+                                   "np_device_obs_t field " #f " moved")
+#define NP_DO_OFF_vendor 0
+#define NP_DO_OFF_hostname 48
+#define NP_DO_OFF_services 128
+#define NP_DO_OFF_open_ports 320
+#define NP_DO_OFF_n_open_ports 384
+#define NP_DO_OFF_ttl 385
+#define NP_DO_OFF_is_random_mac 386
+#define NP_DO_OFF_have_traffic 387
+#define NP_DO_OFF_traffic_profile 388
+NP_DO_OFF(vendor); NP_DO_OFF(hostname); NP_DO_OFF(services); NP_DO_OFF(open_ports);
+NP_DO_OFF(n_open_ports); NP_DO_OFF(ttl); NP_DO_OFF(is_random_mac);
+NP_DO_OFF(have_traffic); NP_DO_OFF(traffic_profile);
 
 typedef struct np_ml_engine np_ml_engine_t;
 typedef struct np_anomaly np_anomaly_t;

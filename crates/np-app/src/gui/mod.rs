@@ -31,6 +31,16 @@ pub trait Backend: Send + 'static {
     fn scan_busy_signal(&self) -> bool {
         false
     }
+    /// Seconds between automatic discovery rescans while live; `None` disables
+    /// auto-rescan. Backends that own a live LAN session opt in explicitly.
+    fn auto_rescan_secs(&self) -> Option<u64> {
+        None
+    }
+    /// True when the backend's ML engine is healthy; surfaced as a startup
+    /// notice instead of failing mid-session.
+    fn ml_healthy(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -312,6 +322,7 @@ struct App {
     backend: Box<dyn Backend>,
     snap: Snapshot,
     state: UiState,
+    auto_next: Option<Instant>,
     last_fetch: Instant,
     shot: Option<ShotState>,
     ml_rate: f32,
@@ -368,10 +379,12 @@ impl App {
             failed,
             closed: false,
         });
+        let auto_interval = backend.auto_rescan_secs();
         Self {
             backend,
             snap,
             state,
+            auto_next: auto_interval.map(|s| Instant::now() + Duration::from_secs(s)),
             last_fetch: Instant::now(),
             shot,
             ml_rate: 0.0,
@@ -637,6 +650,7 @@ impl App {
                     std::process::exit(2);
                 }
             }
+            ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
         let elapsed_ms = ctx.input(|i| i.time) * 1000.0;
@@ -671,6 +685,10 @@ impl App {
                 ctx2.request_repaint();
             });
             ctx.request_repaint();
+        } else {
+            // Still waiting for the settle delay: keep the loop alive even when
+            // the view is paused or idle, or the screenshot request never fires.
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -747,6 +765,24 @@ impl App {
             None
         }
     }
+
+    fn pump_auto_rescan(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.auto_next else { return };
+        let now = Instant::now();
+        if now < deadline {
+            return;
+        }
+        let secs = self.backend.auto_rescan_secs();
+        if self.backend.scan_busy_signal() {
+            // A scan is still in flight at the deadline: retry shortly instead
+            // of stacking a concurrent scan on the LAN.
+            self.auto_next = Some(now + Duration::from_secs(30));
+            ctx.request_repaint_after(Duration::from_secs(30));
+            return;
+        }
+        self.backend.request_scan();
+        self.auto_next = secs.map(|s| now + Duration::from_secs(s));
+    }
 }
 
 impl eframe::App for App {
@@ -785,11 +821,16 @@ impl eframe::App for App {
             self.state.toast(format!("Could not save profile · {e}"));
         }
         self.update_shot(&ctx);
+        self.pump_auto_rescan(&ctx);
         let busy = self.backend.scan_busy_signal();
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.state.toast.is_some() || !self.state.paused {
             ctx.request_repaint_after(Duration::from_millis(250));
+        } else if let Some(deadline) = self.auto_next {
+            // Paused with nothing animated: wake once at the next auto-rescan
+            // deadline so scheduled discovery still happens while frozen.
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         /* Paused with nothing animated: no repaint loop; egui redraws on input. */
     }

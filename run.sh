@@ -57,7 +57,19 @@ if [[ "$NEEDS_DISPLAY" == "1" && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" 
     export DISPLAY=":${DISPLAY_NUM}"
     "$XVFB_BIN" "$DISPLAY" -screen 0 1600x1000x24 >/dev/null 2>&1 &
     XVFB_PID=$!
-    sleep 0.6
+    # Wait until the display actually answers; a cold Xvfb start can lag behind
+    # the fixed sleep and break first-frame screenshot runs.
+    if command -v xdpyinfo >/dev/null 2>&1; then
+      for _ in $(seq 1 50); do
+        if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
+        sleep 0.1
+      done
+      if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+        echo "networkpanda: warning: Xvfb not answering after 5s, continuing" >&2
+      fi
+    else
+      sleep 1.5
+    fi
   else
     echo "networkpanda: no display found. Run with --demo/--json/--scan-only or set DISPLAY." >&2
     exit 1
