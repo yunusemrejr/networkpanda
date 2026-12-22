@@ -604,7 +604,7 @@ impl App {
                 }
             }
             CancelScan => {
-                if self.snap.scan.running {
+                if self.backend.scan_busy_signal() {
                     self.backend.cancel_scan();
                     self.state.toast("Cancelling scan…");
                 }
@@ -784,6 +784,12 @@ impl App {
 
     fn pump_auto_rescan(&mut self, ctx: &egui::Context) {
         self.settle_manual_scan();
+        // Manual activity is still pending: never start an automatic scan
+        // while it is in flight, even if the deadline passed while busy.
+        if self.backend.manual_scan_requested() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
         let Some(deadline) = self.auto_next else { return };
         let now = Instant::now();
         if now < deadline {
@@ -2049,6 +2055,154 @@ mod auto_scan_tests {
         assert!(window - Instant::now() < Duration::from_secs(300));
         // Idempotent: a second settle without a new manual scan changes nothing.
         assert!(!app.settle_manual_scan());
+    }
+
+    #[test]
+    fn manual_pending_blocks_auto_start_across_busy_idle_race() {
+        use std::sync::atomic::AtomicUsize;
+        struct FakeBackend {
+            manual: Arc<AtomicBool>,
+            busy: Arc<AtomicBool>,
+            starts: Arc<AtomicUsize>,
+        }
+        impl Backend for FakeBackend {
+            fn snapshot(&self) -> Snapshot {
+                Default::default()
+            }
+            fn request_scan(&self) {}
+            fn scan_busy_signal(&self) -> bool {
+                self.busy.load(Ordering::SeqCst)
+            }
+            fn auto_rescan_secs(&self) -> Option<u64> {
+                Some(300)
+            }
+            fn manual_scan_requested(&self) -> bool {
+                self.manual.load(Ordering::SeqCst)
+            }
+            fn clear_manual_scan(&self) {
+                self.manual.store(false, Ordering::SeqCst);
+            }
+            fn auto_start_scan(&self) {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let saved = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let manual = Arc::new(AtomicBool::new(true));
+        let busy = Arc::new(AtomicBool::new(true));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut app = App::new(
+            Box::new(FakeBackend {
+                manual: manual.clone(),
+                busy: busy.clone(),
+                starts: starts.clone(),
+            }),
+            GuiOptions::default(),
+            saved,
+            failed,
+        );
+        app.auto_next = Some(Instant::now() - Duration::from_secs(1));
+        let ctx = egui::Context::default();
+        // Scan still busy when the manual settle observes it: pending stays.
+        assert!(!app.settle_manual_scan());
+        app.pump_auto_rescan(&ctx);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        // The scan goes idle before the deadline check: manual activity still
+        // pending must suppress the overdue automatic start.
+        busy.store(false, Ordering::SeqCst);
+        app.pump_auto_rescan(&ctx);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        // The settle inside the pump already renewed the cooldown.
+        let window = app.auto_next.expect("cooldown renewed");
+        assert!(window > Instant::now());
+        app.pump_auto_rescan(&ctx);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        // Positive path: with no manual activity pending and an expired
+        // deadline the scheduler must still fire the automatic scan.
+        app.auto_next = Some(Instant::now() - Duration::from_secs(1));
+        app.pump_auto_rescan(&ctx);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn busy_at_deadline_retries_without_stacking() {
+        use std::sync::atomic::AtomicUsize;
+        struct FakeBackend {
+            starts: Arc<AtomicUsize>,
+        }
+        impl Backend for FakeBackend {
+            fn snapshot(&self) -> Snapshot {
+                Default::default()
+            }
+            fn request_scan(&self) {}
+            fn scan_busy_signal(&self) -> bool {
+                true
+            }
+            fn auto_rescan_secs(&self) -> Option<u64> {
+                Some(300)
+            }
+            fn auto_start_scan(&self) {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let saved = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut app = App::new(
+            Box::new(FakeBackend {
+                starts: starts.clone(),
+            }),
+            GuiOptions::default(),
+            saved,
+            failed,
+        );
+        app.auto_next = Some(Instant::now() - Duration::from_secs(1));
+        let ctx = egui::Context::default();
+        app.pump_auto_rescan(&ctx);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        let retry = app.auto_next.expect("retry scheduled");
+        assert!(retry > Instant::now());
+        assert!(retry - Instant::now() <= Duration::from_secs(30));
+    }
+
+    #[test]
+    fn cancel_scan_uses_live_busy_signal_not_frozen_snapshot() {
+        struct FakeBackend {
+            busy: Arc<AtomicBool>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl Backend for FakeBackend {
+            fn snapshot(&self) -> Snapshot {
+                Default::default()
+            }
+            fn request_scan(&self) {}
+            fn scan_busy_signal(&self) -> bool {
+                self.busy.load(Ordering::SeqCst)
+            }
+            fn auto_rescan_secs(&self) -> Option<u64> {
+                None
+            }
+            fn cancel_scan(&self) {
+                self.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+        let saved = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let busy = Arc::new(AtomicBool::new(true));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut app = App::new(
+            Box::new(FakeBackend {
+                busy: busy.clone(),
+                cancelled: cancelled.clone(),
+            }),
+            GuiOptions::default(),
+            saved,
+            failed,
+        );
+        app.snap.scan.running = false;
+        let ctx = egui::Context::default();
+        app.execute_action(palette::PaletteAction::CancelScan, &ctx);
+        assert!(cancelled.load(Ordering::SeqCst));
     }
 }
 
