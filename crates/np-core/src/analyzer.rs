@@ -1595,6 +1595,23 @@ impl Analyzer {
         }
     }
 
+    fn evict_oldest_ipv6_flows(&mut self) {
+        let mut oldest: Vec<(f64, u64, FlowKey6)> = self
+            .ipv6_flows
+            .iter()
+            .map(|(k, c)| (c.last_ts, c.bytes, *k))
+            .collect();
+        oldest.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        let remove = self.ipv6_flows.len().saturating_sub(FLOW_PRUNE_TARGET);
+        for (_, _, key) in oldest.into_iter().take(remove) {
+            self.ipv6_flows.remove(&key);
+        }
+    }
+
     fn evict_extra_devices(&mut self, target: usize) {
         let mut evictable: Vec<(f64, Ipv4Addr)> = self
             .devices
@@ -1641,6 +1658,11 @@ impl Analyzer {
         self.flows.retain(|_, f| f.last_ts >= flow_cutoff);
         if self.flows.len() > MAX_FLOWS {
             self.evict_oldest_flows();
+        }
+        let v6_cutoff = now - 300.0;
+        self.ipv6_flows.retain(|_, c| c.last_ts >= v6_cutoff);
+        if self.ipv6_flows.len() > MAX_FLOWS {
+            self.evict_oldest_ipv6_flows();
         }
         let bucket_cutoff = now.floor() as i64 - 130;
         while let Some((&sec, _)) = self.global_buckets.iter().next() {
@@ -3826,5 +3848,129 @@ mod tests {
             .iter()
             .any(|d| d.ip == Ipv4Addr::new(254, 128, 0, 0));
         assert!(!v6_dev, "IPv6 source must not create a device");
+    }
+
+    fn v6(ts: f64, src: [u8; 16], dst: [u8; 16], sport: u16, dport: u16, proto: u8) -> Packet {
+        Packet {
+            ts_ns: (ts * 1e9) as u64,
+            caplen: 60,
+            wirelen: 60,
+            payload_len: 0,
+            src_port: sport,
+            dst_port: dport,
+            eth_type: 0x86dd,
+            ip_version: 6,
+            l4_proto: proto,
+            src_ip: src,
+            dst_ip: dst,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ipv6_flow_reverse_direction_aggregates_into_one_flow() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let s = [0u8; 16];
+        let d = [0u8; 16];
+        let mut src = s;
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = d;
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        a.on_packet(&v6(now, src, dst, 80, 443, 6));
+        a.on_packet(&v6(now + 0.001, dst, src, 443, 80, 6));
+        assert_eq!(a.ipv6_flows.len(), 1, "reverse direction must reuse flow key");
+        let count = a.ipv6_flows.values().next().copied().unwrap_or_default();
+        assert_eq!(count.packets, 2);
+        assert_eq!(count.bytes, 120);
+        let snap = a.snapshot();
+        assert!(snap.status_line.contains("[2001:db08::1]:80"));
+        assert!(snap.status_line.contains("(120 B)"));
+    }
+
+    #[test]
+    fn ipv6_flow_distinct_ports_and_protocols_stay_separate() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        a.on_packet(&v6(now, src, dst, 80, 443, 6));
+        a.on_packet(&v6(now + 0.001, src, dst, 53, 5353, 17));
+        a.on_packet(&v6(now + 0.002, src, dst, 0, 0, 58));
+        assert_eq!(a.ipv6_flows.len(), 3);
+        let snap = a.snapshot();
+        assert!(snap.status_line.contains("3 IPv6 flows unclassified"));
+    }
+
+    #[test]
+    fn ipv6_excluded_endpoints_do_not_open_flows() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut global = [0u8; 16];
+        global[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        global[15] = 1;
+        let mut multicast = [0u8; 16];
+        multicast[0] = 0xff;
+        multicast[15] = 2;
+        let unspecified = [0u8; 16];
+        let mut loopback = [0u8; 16];
+        loopback[15] = 1;
+        a.on_packet(&v6(now, global, multicast, 80, 443, 6));
+        a.on_packet(&v6(now + 0.001, unspecified, global, 80, 443, 6));
+        a.on_packet(&v6(now + 0.002, loopback, global, 80, 443, 6));
+        assert!(a.ipv6_flows.is_empty(), "excluded endpoints must not open flows");
+        assert_eq!(a.packets_v6, 3);
+        let snap = a.snapshot();
+        assert!(snap.status_line.contains("0 IPv6 flows unclassified"));
+        assert!(!snap.status_line.contains("IPv6 flow ["));
+    }
+
+    #[test]
+    fn ipv6_saturation_keeps_ipv4_flow_and_prunes_stale_flows_for_new_traffic() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let local = Ipv4Addr::new(192, 168, 1, 10);
+        let peer = Ipv4Addr::new(198, 51, 100, 7);
+        let mut v4 = syn(now, local, peer, 443);
+        v4.wirelen = 100;
+        a.on_packet(&v4);
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        for i in 0..MAX_FLOWS {
+            let mut flow_src = src;
+            flow_src[14] = (i >> 8) as u8;
+            flow_src[15] = (i & 0xff) as u8;
+            a.on_packet(&v6(now + i as f64 * 0.001, flow_src, dst, i as u16, 443, 6));
+        }
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS);
+        let saturated = a.snapshot();
+        assert_eq!(saturated.flows.len(), 1, "IPv4 flow survives saturation");
+        assert_eq!(saturated.flows[0].packets, 1);
+        let new_src = src;
+        let rejected_key = FlowKey6::new(6, new_src, 9999, dst, 443);
+        assert!(!a.ipv6_flows.contains_key(&rejected_key));
+        let far = now + 400.0;
+        let unspecified = [0u8; 16];
+        a.on_packet(&v6(far, unspecified, dst, 0, 0, 6));
+        a.on_packet(&v6(far + 0.001, new_src, dst, 9999, 443, 6));
+        a.on_packet(&v6(far + 0.002, new_src, dst, 9999, 443, 6));
+        a.on_packet(&v6(far + 0.003, new_src, dst, 9999, 443, 6));
+        let pruned = a.snapshot();
+        assert!(pruned.status_line.contains("[2001:db08::1]:9999"));
+        assert!(pruned.status_line.contains("(180 B)"));
+        assert!(pruned.status_line.contains("1 IPv6 flows unclassified"), "stale flows must be pruned");
     }
 }
