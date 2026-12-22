@@ -362,6 +362,35 @@ impl FlowKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FlowKey6 {
+    proto: u8,
+    a: u128,
+    a_port: u16,
+    b: u128,
+    b_port: u16,
+}
+
+impl FlowKey6 {
+    fn new(proto: u8, src: [u8; 16], src_port: u16, dst: [u8; 16], dst_port: u16) -> Self {
+        let sa = u128::from_be_bytes(src);
+        let da = u128::from_be_bytes(dst);
+        if (sa, src_port) <= (da, dst_port) {
+            Self { proto, a: sa, a_port: src_port, b: da, b_port: dst_port }
+        } else {
+            Self { proto, a: da, a_port: dst_port, b: sa, b_port: src_port }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Ipv6FlowCount {
+    packets: u64,
+    bytes: u64,
+    first_ts: f64,
+    last_ts: f64,
+}
+
 const MAX_FLOWS: usize = 8000;
 const FLOW_PRUNE_TARGET: usize = 6000;
 const MAX_DEVICES: usize = 1024;
@@ -762,6 +791,7 @@ pub struct Analyzer {
     devices: HashMap<Ipv4Addr, DeviceState>,
     mac_to_ip: HashMap<[u8; 6], Ipv4Addr>,
     flows: HashMap<FlowKey, FlowState>,
+    ipv6_flows: HashMap<FlowKey6, Ipv6FlowCount>,
     next_flow_id: u64,
     global_buckets: BTreeMap<i64, DevBucket>,
     packets_seen: u64,
@@ -805,6 +835,7 @@ impl Analyzer {
             devices: HashMap::new(),
             mac_to_ip: HashMap::new(),
             flows: HashMap::new(),
+            ipv6_flows: HashMap::new(),
             next_flow_id: 1,
             global_buckets: BTreeMap::new(),
             packets_seen: 0,
@@ -1124,10 +1155,11 @@ impl Analyzer {
         }
 
         if pkt.ip_version == 6 {
-            // IPv6 is parsed but not yet analysed (IPv4-only engine); count it
-            // honestly instead of dropping the traffic silently.
+            // IPv6 is parsed but not analysed by the IPv4-only engine; count it
+            // honestly and track native IPv6 flows without IPv4 mapping or ML.
             self.packets_v6 = self.packets_v6.saturating_add(1);
             self.bytes_v6 = self.bytes_v6.saturating_add(wire);
+            self.track_ipv6_flow(pkt, ts, wire);
         }
 
         let Some(src) = pkt.src_v4() else {
@@ -1479,6 +1511,35 @@ impl Analyzer {
         }
 
         self.maybe_tick(ts);
+    }
+
+    fn track_ipv6_flow(&mut self, pkt: &ffi::Packet, ts: f64, wire: u64) {
+        let src = pkt.src_ip;
+        let dst = pkt.dst_ip;
+        let skip = src[0] == 0xff
+            || dst[0] == 0xff
+            || src.iter().all(|&b| b == 0)
+            || dst.iter().all(|&b| b == 0)
+            || (src[..15].iter().all(|&b| b == 0) && src[15] == 1)
+            || (dst[..15].iter().all(|&b| b == 0) && dst[15] == 1);
+        if skip {
+            return;
+        }
+        let key = FlowKey6::new(pkt.l4_proto, src, pkt.src_port, dst, pkt.dst_port);
+        let now = self.clock_now().max(ts);
+        if !self.ipv6_flows.contains_key(&key) && self.ipv6_flows.len() >= MAX_FLOWS {
+            return;
+        }
+        let entry = self.ipv6_flows.entry(key).or_insert(Ipv6FlowCount {
+            packets: 0,
+            bytes: 0,
+            first_ts: now,
+            last_ts: now,
+        });
+        entry.packets = entry.packets.saturating_add(1);
+        entry.bytes = entry.bytes.saturating_add(wire);
+        entry.first_ts = entry.first_ts.min(now);
+        entry.last_ts = entry.last_ts.max(now);
     }
 
     fn maybe_tick(&mut self, ts: f64) {
@@ -3076,9 +3137,27 @@ impl Analyzer {
         };
         if self.packets_v6 > 0 {
             status_line.push_str(&format!(
-                " · {} IPv6 pkts unanalysed",
-                self.packets_v6
+                " · {} IPv6 pkts unanalysed · {} IPv6 flows unclassified",
+                self.packets_v6,
+                self.ipv6_flows.len()
             ));
+            if let Some((key, count)) = self.ipv6_flows.iter().max_by_key(|(_, c)| c.bytes) {
+                let proto = match key.proto {
+                    6 => "TCP".to_owned(),
+                    17 => "UDP".to_owned(),
+                    58 => "ICMPv6".to_owned(),
+                    132 => "SCTP".to_owned(),
+                    n => format!("proto {n}"),
+                };
+                let a = std::net::Ipv6Addr::from(key.a.to_be_bytes());
+                let b = std::net::Ipv6Addr::from(key.b.to_be_bytes());
+                status_line.push_str(&format!(
+                    " · IPv6 flow [{a}]:{} {proto} [{b}]:{} ({})",
+                    key.a_port,
+                    key.b_port,
+                    fmt_bytes(count.bytes)
+                ));
+            }
         }
 
         let device_count = devices.len();
@@ -3705,7 +3784,7 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_traffic_is_counted_but_not_analysed() {
+    fn mixed_ipv4_ipv6_replay_tracks_ipv6_flow_without_ipv4_flow() {
         let mut a = Analyzer::new(ctx(), true, 1);
         let now = wall_unix();
         let local = Ipv4Addr::new(192, 168, 1, 10);
@@ -3734,6 +3813,14 @@ mod tests {
         assert_eq!(snap.totals.ipv6_bytes, 60);
         assert_eq!(snap.flows.len(), 1, "IPv6 must not open an IPv4 flow");
         assert!(snap.status_line.contains("IPv6"));
+        assert!(
+            snap.status_line.contains("2001:db08::"),
+            "identifiable IPv6 flow endpoint missing"
+        );
+        assert!(snap.status_line.contains("fe80::"), "IPv6 link-local flow endpoint missing");
+        assert!(snap.status_line.contains("1 IPv6 flows unclassified"));
+        assert_eq!(snap.flows.len(), 1, "IPv6 must not open an IPv4 flow");
+        assert_eq!(snap.flows[0].packets, 1, "IPv4 results preserved");
         let v6_dev = snap
             .devices
             .iter()

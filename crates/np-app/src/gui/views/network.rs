@@ -1104,7 +1104,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             theme::FAINT,
         );
     } else {
-        for (label, bytes, class) in peers.iter().take(5) {
+        for (label, bytes, _class) in peers.iter().take(5) {
             if y + 16.0 > bottom {
                 break;
             }
