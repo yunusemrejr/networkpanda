@@ -41,6 +41,22 @@ pub trait Backend: Send + 'static {
     fn ml_healthy(&self) -> bool {
         true
     }
+    /// Automatic rescan start: never records manual activity.
+    fn auto_start_scan(&self) {
+        self.request_scan();
+    }
+    fn start_scan_inner(&self, manual: bool) {
+        let _ = manual;
+        self.request_scan();
+    }
+    /// Cancel with manual activity recorded so the auto window restarts.
+    fn cancel_scan(&self) {
+        self.request_scan_cancel();
+    }
+    fn manual_scan_requested(&self) -> bool {
+        false
+    }
+    fn clear_manual_scan(&self) {}
 }
 
 #[derive(Clone, Debug, Default)]
@@ -323,8 +339,6 @@ struct App {
     snap: Snapshot,
     state: UiState,
     auto_next: Option<Instant>,
-    manual_scan_pending: bool,
-    prev_busy: bool,
     last_fetch: Instant,
     shot: Option<ShotState>,
     ml_rate: f32,
@@ -387,8 +401,6 @@ impl App {
             snap,
             state,
             auto_next: auto_interval.map(|s| Instant::now() + Duration::from_secs(s)),
-            manual_scan_pending: false,
-            prev_busy: false,
             last_fetch: Instant::now(),
             shot,
             ml_rate: 0.0,
@@ -556,7 +568,6 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(Key::S)) && !self.snap.scan.running {
             self.backend.request_scan();
-            self.manual_scan_pending = true;
             self.state.toast("Network scan started");
             self.last_fetch = Instant::now() - Duration::from_secs(1);
         }
@@ -589,14 +600,12 @@ impl App {
                     self.state.toast("Scan already running");
                 } else {
                     self.backend.request_scan();
-                    self.manual_scan_pending = true;
                     self.state.toast("Network scan started");
                 }
             }
             CancelScan => {
                 if self.snap.scan.running {
-                    self.backend.request_scan_cancel();
-                    self.manual_scan_pending = true;
+                    self.backend.cancel_scan();
                     self.state.toast("Cancelling scan…");
                 }
             }
@@ -788,17 +797,17 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(30));
             return;
         }
-        self.backend.request_scan();
+        self.backend.auto_start_scan();
         self.auto_next = secs.map(|s| now + Duration::from_secs(s));
     }
 
     /// A manual scan (or cancel) just finished: restart the auto-rescan window
     /// so it cannot fire again right after user-initiated work.
     fn settle_manual_scan(&mut self) -> bool {
-        if !self.manual_scan_pending || self.backend.scan_busy_signal() {
+        if !self.backend.manual_scan_requested() || self.backend.scan_busy_signal() {
             return false;
         }
-        self.manual_scan_pending = false;
+        self.backend.clear_manual_scan();
         match self.backend.auto_rescan_secs() {
             Some(secs) => self.auto_next = Some(Instant::now() + Duration::from_secs(secs)),
             None => self.auto_next = None,
@@ -843,17 +852,6 @@ impl eframe::App for App {
             self.state.toast(format!("Could not save profile · {e}"));
         }
         self.update_shot(&ctx);
-        let busy_now = self.backend.scan_busy_signal();
-        if busy_now && !self.prev_busy {
-            // A scan started early (before the auto-rescan deadline) is manual
-            // or startup work; record it so its completion restarts the window.
-            if let Some(d) = self.auto_next {
-                if Instant::now() < d {
-                    self.manual_scan_pending = true;
-                }
-            }
-        }
-        self.prev_busy = busy_now;
         self.pump_auto_rescan(&ctx);
         let busy = self.backend.scan_busy_signal();
         if busy {
@@ -2013,7 +2011,9 @@ mod auto_scan_tests {
 
     #[test]
     fn manual_scan_completion_restarts_auto_rescan_window() {
-        struct FakeBackend;
+        struct FakeBackend {
+            manual: AtomicBool,
+        }
         impl Backend for FakeBackend {
             fn snapshot(&self) -> Snapshot {
                 Default::default()
@@ -2025,16 +2025,23 @@ mod auto_scan_tests {
             fn auto_rescan_secs(&self) -> Option<u64> {
                 Some(300)
             }
+            fn manual_scan_requested(&self) -> bool {
+                self.manual.load(Ordering::SeqCst)
+            }
+            fn clear_manual_scan(&self) {
+                self.manual.store(false, Ordering::SeqCst);
+            }
         }
         let saved = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let mut app = App::new(
-            Box::new(FakeBackend),
+            Box::new(FakeBackend {
+                manual: AtomicBool::new(true),
+            }),
             GuiOptions::default(),
             saved,
             failed,
         );
-        app.manual_scan_pending = true;
         app.auto_next = Some(Instant::now() - Duration::from_secs(1));
         assert!(app.settle_manual_scan());
         let window = app.auto_next.expect("window restarted");

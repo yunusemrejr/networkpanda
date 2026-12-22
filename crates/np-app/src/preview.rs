@@ -1778,7 +1778,7 @@ fn build_recommendations() -> Vec<Recommendation> {
     vec![
         Recommendation {
             priority: 0,
-            kind: "investigate".to_owned(),
+            kind: "review".to_owned(),
             severity: Severity::Critical,
             title: "Review IPC-001 now".to_owned(),
             body: "The camera at 192.168.140.201 scanned your LAN, tunnelled DNS and uploaded 62 MB. Disconnect it and check its firmware."
@@ -1788,7 +1788,7 @@ fn build_recommendations() -> Vec<Recommendation> {
         },
         Recommendation {
             priority: 1,
-            kind: "block".to_owned(),
+            kind: "review".to_owned(),
             severity: Severity::High,
             title: "Review IPC-001 outbound traffic".to_owned(),
             body: "Restrict IPC-001 to local traffic only — it has no reason to query tunnel.example or reach file-sharing sites."
@@ -1798,9 +1798,9 @@ fn build_recommendations() -> Vec<Recommendation> {
         },
         Recommendation {
             priority: 2,
-            kind: "secure".to_owned(),
+            kind: "advise".to_owned(),
             severity: Severity::Medium,
-            title: "Disable Telnet on IPC-001".to_owned(),
+            title: "Review Telnet on IPC-001".to_owned(),
             body: "Port 23 is open and exposes an unencrypted login. Turn it off, or replace the camera if the option is missing."
                 .to_owned(),
             device_ip: Some(IPC),
@@ -1810,7 +1810,7 @@ fn build_recommendations() -> Vec<Recommendation> {
             priority: 3,
             kind: "watch".to_owned(),
             severity: Severity::Medium,
-            title: "Secure front-door-cam stream".to_owned(),
+            title: "Review front-door-cam stream".to_owned(),
             body: "The front-door camera streams RTSP without a strong password. Set one and disable cloud access you do not use."
                 .to_owned(),
             device_ip: Some(CAM),

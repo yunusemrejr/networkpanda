@@ -1056,12 +1056,6 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(
-                painter,
-                Pos2::new(cols[0] + 4.0, y + 7.0),
-                theme::MAGENTA,
-                false,
-            );
             painter.text(
                 Pos2::new(cols[0] + 15.0, y),
                 Align2::LEFT_TOP,
@@ -1114,12 +1108,6 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(
-                painter,
-                Pos2::new(cols[1] + 4.0, y + 7.0),
-                theme::class_color(class),
-                false,
-            );
             let bytes_txt = w::human_bytes(*bytes);
             let bw = w::measure(painter, &bytes_txt, &theme::sans(10.0));
             painter.text(
@@ -1173,12 +1161,6 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 hidden_notes = snap.scan.notes.len().saturating_sub(idx);
                 break;
             }
-            status_dot(
-                painter,
-                Pos2::new(cols[2] + 4.0, y + 6.0),
-                theme::SKY,
-                false,
-            );
             let note_lines = w::wrap_two_lines(painter, note, &theme::sans(11.0), col_w - 18.0);
             let max_lines = if y + 27.0 <= bottom { 2 } else { 1 };
             let mut drawn = 0usize;

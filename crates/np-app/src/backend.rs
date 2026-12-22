@@ -26,6 +26,7 @@ pub struct EngineBackend {
     extra_cidrs: Arc<Vec<String>>,
     replay_mode: bool,
     ml_ok: bool,
+    manual_requested: Arc<AtomicBool>,
 }
 
 fn iface_is_virtual(name: &str) -> bool {
@@ -166,6 +167,7 @@ impl EngineBackend {
             extra_cidrs: extra,
             replay_mode: false,
             ml_ok,
+            manual_requested: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -222,6 +224,7 @@ impl EngineBackend {
             extra_cidrs: extra,
             replay_mode: true,
             ml_ok,
+            manual_requested: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -300,6 +303,30 @@ impl Backend for EngineBackend {
     }
 
     fn request_scan(&self) {
+        self.start_scan_inner(true);
+    }
+
+    fn cancel_scan(&self) {
+        self.request_scan_cancel();
+        self.manual_requested.store(true, Ordering::SeqCst);
+    }
+
+    fn manual_scan_requested(&self) -> bool {
+        self.manual_requested.load(Ordering::SeqCst)
+    }
+
+    fn clear_manual_scan(&self) {
+        self.manual_requested.store(false, Ordering::SeqCst);
+    }
+
+    fn auto_start_scan(&self) {
+        self.start_scan_inner(false);
+    }
+
+    fn start_scan_inner(&self, manual: bool) {
+        if manual {
+            self.manual_requested.store(true, Ordering::SeqCst);
+        }
         if self.scan_busy.swap(true, Ordering::SeqCst) {
             return;
         }

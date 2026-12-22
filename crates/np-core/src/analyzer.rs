@@ -2509,18 +2509,18 @@ impl Analyzer {
             let (kind, title) = match f.category.as_str() {
                 "exfil" => {
                     if f.severity.rank() >= Severity::Critical.rank() {
-                        ("investigate", format!("Review upload from {name}"))
+                        ("review", format!("Review upload from {name}"))
                     } else {
-                        ("block", format!("Check upload from {name}"))
+                        ("review", format!("Check upload from {name}"))
                     }
                 }
-                "scan" => ("block", format!("Review port scan from {name}")),
-                "dns" => ("secure", format!("Restrict DNS on {name}")),
-                "exposure" => ("secure", f.title.clone()),
+                "scan" => ("review", format!("Review port scan from {name}")),
+                "dns" => ("advise", format!("Review DNS on {name}")),
+                "exposure" => ("advise", f.title.clone()),
                 "anomaly" => ("watch", format!("Watch {name}")),
-                "arp" => ("investigate", format!("Check MAC change on {name}")),
-                "beacon" => ("investigate", format!("Check periodic contact from {name}")),
-                "tls" => ("secure", f.title.clone()),
+                "arp" => ("review", format!("Check MAC change on {name}")),
+                "beacon" => ("review", format!("Check periodic contact from {name}")),
+                "tls" => ("advise", f.title.clone()),
                 _ => ("watch", f.title.clone()),
             };
             recs.push(Recommendation {
