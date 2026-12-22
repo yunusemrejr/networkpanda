@@ -2,7 +2,9 @@
 //! Selecting an event opens a brief with lifecycle, risk trend and jump actions.
 
 use crate::gui::views::status_dot;
-use crate::gui::{theme, widgets as w, TimelineLens, UiState, View};
+use crate::gui::{theme, widgets as w, TimelineLens, UiState};
+#[cfg(test)]
+use crate::gui::View;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Sense, Stroke,
     Ui, UiBuilder, Vec2,
@@ -964,8 +966,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if resp.clicked() {
-                state.selected_finding = Some(f.id.clone());
-                state.view = View::Threats;
+                state.open_finding(f.id.clone(), state.finding_muted(&f.id));
             }
         }
     }

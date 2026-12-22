@@ -458,7 +458,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
                                 );
                                 if resp.clicked() {
-                                    state.selected_finding = Some(f.id.clone());
+                                    state.open_finding(f.id.clone(), state.show_muted_findings);
                                 }
                                 if resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

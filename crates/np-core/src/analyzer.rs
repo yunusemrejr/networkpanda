@@ -362,7 +362,7 @@ impl FlowKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct FlowKey6 {
     proto: u8,
     a: u128,
@@ -390,6 +390,36 @@ struct Ipv6FlowCount {
     first_ts: f64,
     last_ts: f64,
 }
+
+#[derive(Clone, Copy)]
+struct AgeKey {
+    ts: f64,
+    bytes: u64,
+    key: FlowKey6,
+}
+
+impl Ord for AgeKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.ts
+            .total_cmp(&other.ts)
+            .then_with(|| self.bytes.cmp(&other.bytes))
+            .then_with(|| self.key.cmp(&other.key))
+    }
+}
+
+impl PartialOrd for AgeKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for AgeKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for AgeKey {}
 
 const MAX_FLOWS: usize = 8000;
 const FLOW_PRUNE_TARGET: usize = 6000;
@@ -792,6 +822,8 @@ pub struct Analyzer {
     mac_to_ip: HashMap<[u8; 6], Ipv4Addr>,
     flows: HashMap<FlowKey, FlowState>,
     ipv6_flows: HashMap<FlowKey6, Ipv6FlowCount>,
+    ipv6_age: BTreeMap<AgeKey, ()>,
+    ipv6_age_of: HashMap<FlowKey6, AgeKey>,
     next_flow_id: u64,
     global_buckets: BTreeMap<i64, DevBucket>,
     packets_seen: u64,
@@ -836,6 +868,8 @@ impl Analyzer {
             mac_to_ip: HashMap::new(),
             flows: HashMap::new(),
             ipv6_flows: HashMap::new(),
+            ipv6_age: BTreeMap::new(),
+            ipv6_age_of: HashMap::new(),
             next_flow_id: 1,
             global_buckets: BTreeMap::new(),
             packets_seen: 0,
@@ -1514,15 +1548,12 @@ impl Analyzer {
     }
 
     fn evict_oldest_ipv6_flow(&mut self) {
-        let oldest = self.ipv6_flows.iter().min_by(|a, b| {
-            a.1.last_ts
-                .partial_cmp(&b.1.last_ts)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.1.bytes.cmp(&a.1.bytes))
-        });
-        if let Some((&key, _)) = oldest {
-            self.ipv6_flows.remove(&key);
-        }
+        let Some((&age, _)) = self.ipv6_age.iter().next() else {
+            return;
+        };
+        self.ipv6_age.remove(&age);
+        self.ipv6_flows.remove(&age.key);
+        self.ipv6_age_of.remove(&age.key);
     }
 
     fn track_ipv6_flow(&mut self, pkt: &ffi::Packet, ts: f64, wire: u64) {
@@ -1552,6 +1583,16 @@ impl Analyzer {
         entry.bytes = entry.bytes.saturating_add(wire);
         entry.first_ts = entry.first_ts.min(now);
         entry.last_ts = entry.last_ts.max(now);
+        if let Some(old_age) = self.ipv6_age_of.remove(&key) {
+            self.ipv6_age.remove(&old_age);
+        }
+        let age = AgeKey {
+            ts: entry.last_ts,
+            bytes: entry.bytes,
+            key,
+        };
+        self.ipv6_age.insert(age, ());
+        self.ipv6_age_of.insert(key, age);
     }
 
     fn maybe_tick(&mut self, ts: f64) {
@@ -1607,23 +1648,6 @@ impl Analyzer {
         }
     }
 
-    fn evict_oldest_ipv6_flows(&mut self) {
-        let mut oldest: Vec<(f64, u64, FlowKey6)> = self
-            .ipv6_flows
-            .iter()
-            .map(|(k, c)| (c.last_ts, c.bytes, *k))
-            .collect();
-        oldest.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.cmp(&b.1))
-        });
-        let remove = self.ipv6_flows.len().saturating_sub(FLOW_PRUNE_TARGET);
-        for (_, _, key) in oldest.into_iter().take(remove) {
-            self.ipv6_flows.remove(&key);
-        }
-    }
-
     fn evict_extra_devices(&mut self, target: usize) {
         let mut evictable: Vec<(f64, Ipv4Addr)> = self
             .devices
@@ -1673,8 +1697,12 @@ impl Analyzer {
         }
         let v6_cutoff = now - 300.0;
         self.ipv6_flows.retain(|_, c| c.last_ts >= v6_cutoff);
-        if self.ipv6_flows.len() > MAX_FLOWS {
-            self.evict_oldest_ipv6_flows();
+        while let Some((&age, _)) = self.ipv6_age.iter().next() {
+            if age.ts >= v6_cutoff {
+                break;
+            }
+            self.ipv6_age.remove(&age);
+            self.ipv6_age_of.remove(&age.key);
         }
         let bucket_cutoff = now.floor() as i64 - 130;
         while let Some((&sec, _)) = self.global_buckets.iter().next() {
@@ -4021,5 +4049,105 @@ mod tests {
         assert_eq!(preserved.flows.len(), 1, "IPv4 flow survives capacity admission");
         assert_eq!(preserved.flows[0].packets, 1);
         assert!(preserved.status_line.contains("[2001:db08::1]:9998"));
+    }
+
+    #[test]
+    fn ipv6_equal_timestamp_eviction_keeps_heavier_flow() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        let tie = now + 10.0;
+        let mut light = v6(tie, src, dst, 9000, 443, 6);
+        light.wirelen = 60;
+        a.on_packet(&light);
+        let mut heavy = v6(tie, src, dst, 9001, 443, 6);
+        heavy.wirelen = 600;
+        a.on_packet(&heavy);
+        for i in 0..MAX_FLOWS - 2 {
+            let mut flow_src = src;
+            flow_src[14] = (i >> 8) as u8;
+            flow_src[15] = (i & 0xff) as u8;
+            a.on_packet(&v6(tie + 100.0 + i as f64 * 0.001, flow_src, dst, i as u16, 443, 6));
+        }
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS);
+        let newcomer = v6(tie + 200.0, src, dst, 9002, 443, 6);
+        a.on_packet(&newcomer);
+        assert!(a.ipv6_flows.contains_key(&FlowKey6::new(6, src, 9002, dst, 443)), "capacity must admit the new flow");
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS, "table must stay bounded");
+        assert!(a.ipv6_flows.contains_key(&FlowKey6::new(6, src, 9001, dst, 443)), "heavier equal-timestamp flow must survive");
+        assert!(!a.ipv6_flows.contains_key(&FlowKey6::new(6, src, 9000, dst, 443)), "lighter equal-timestamp flow must be evicted first");
+        assert_eq!(a.ipv6_age.len(), a.ipv6_flows.len(), "age index must track the flow table");
+        assert_eq!(a.ipv6_age_of.len(), a.ipv6_flows.len(), "age reverse index must track the flow table");
+    }
+
+    #[test]
+    fn ipv6_out_of_order_packet_does_not_age_out_flow_early() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        let base = now + 10.0;
+        let mut a_flow = v6(base, src, dst, 7000, 443, 6);
+        a_flow.wirelen = 60;
+        a.on_packet(&a_flow);
+        for i in 0..MAX_FLOWS - 2 {
+            let mut flow_src = src;
+            flow_src[14] = (i >> 8) as u8;
+            flow_src[15] = (i & 0xff) as u8;
+            a.on_packet(&v6(base + 100.0 + i as f64 * 0.001, flow_src, dst, i as u16, 443, 6));
+        }
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS - 1);
+        let mut reordered = v6(base + 5.0, src, dst, 7001, 443, 6);
+        reordered.wirelen = 600;
+        a.on_packet(&reordered);
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS);
+        let newcomer = v6(base + 200.0, src, dst, 7002, 443, 6);
+        a.on_packet(&newcomer);
+        assert_eq!(a.ipv6_flows.len(), MAX_FLOWS, "table must stay bounded");
+        assert!(a.ipv6_flows.contains_key(&FlowKey6::new(6, src, 7001, dst, 443)), "reordered flow must not age out early");
+        assert!(!a.ipv6_flows.contains_key(&FlowKey6::new(6, src, 7000, dst, 443)), "older in-order flow must be evicted first");
+    }
+
+    #[test]
+    fn ipv6_distinct_ports_same_protocol_stay_separate() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        a.on_packet(&v6(now, src, dst, 80, 443, 6));
+        a.on_packet(&v6(now + 0.001, src, dst, 80, 8080, 6));
+        assert_eq!(a.ipv6_flows.len(), 2);
+    }
+
+    #[test]
+    fn ipv6_distinct_protocol_same_ports_stay_separate() {
+        let mut a = Analyzer::new(ctx(), true, 1);
+        let now = wall_unix();
+        let mut src = [0u8; 16];
+        src[0..4].copy_from_slice(&[0x20, 0x01, 0xdb, 0x08]);
+        src[15] = 1;
+        let mut dst = [0u8; 16];
+        dst[0] = 0xfe;
+        dst[1] = 0x80;
+        dst[15] = 2;
+        a.on_packet(&v6(now, src, dst, 80, 443, 6));
+        a.on_packet(&v6(now + 0.001, src, dst, 80, 443, 17));
+        assert_eq!(a.ipv6_flows.len(), 2);
     }
 }

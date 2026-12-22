@@ -1,6 +1,7 @@
 //! networkpanda command line entry point.
 
 use np_app::backend::EngineBackend;
+use np_app::export_csv;
 use np_app::gui::{self, Backend, GuiOptions, View};
 use np_app::preview::PreviewBackend;
 use np_core::ffi;
@@ -31,6 +32,7 @@ OPTIONS:
     --delay-ms <MS>       Screenshot settle delay (default 1200)
     --seconds <N>         Live capture duration for --json headless runs
     --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
+    --csv <FILE>          Write the flow table as CSV and exit (with --demo, --replay or --seconds)
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help
@@ -53,6 +55,7 @@ struct Cli {
     seconds: Option<f64>,
     json: bool,
     scan_only: bool,
+    csv_out: Option<PathBuf>,
     cidrs: Vec<String>,
     seed: u32,
     help: bool,
@@ -73,6 +76,7 @@ impl Default for Cli {
             seconds: None,
             json: false,
             scan_only: false,
+            csv_out: None,
             cidrs: Vec::new(),
             seed: 20_240_607,
             help: false,
@@ -111,6 +115,7 @@ fn parse_args() -> Result<Cli, String> {
             "--demo" => cli.demo = true,
             "--json" => cli.json = true,
             "--scan-only" => cli.scan_only = true,
+            "--csv" => cli.csv_out = Some(PathBuf::from(value!())),
             "--replay" => cli.replay = Some(PathBuf::from(value!())),
             "--iface" => cli.iface = Some(value!()),
             "--cidr" => cli.cidrs.push(value!()),
@@ -139,11 +144,13 @@ fn parse_args() -> Result<Cli, String> {
             }
             "--seconds" => {
                 let v = value!();
-                cli.seconds = Some(
-                    v.parse::<f64>()
-                        .map_err(|_| format!("invalid --seconds value '{v}'"))?
-                        .clamp(0.2, 3600.0),
-                );
+                let secs = v
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid --seconds value '{v}'"))?;
+                if !secs.is_finite() {
+                    return Err(format!("--seconds must be a finite number, got '{v}'"));
+                }
+                cli.seconds = Some(secs.clamp(0.2, 3600.0));
             }
             "--seed" => {
                 let v = value!();
@@ -232,6 +239,15 @@ fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
         eprintln!("networkpanda: {err}");
         return 1;
     }
+    if let Some(p) = &cli.csv_out {
+        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    }
+    if !cli.json {
+        return 0;
+    }
     match serde_json::to_string_pretty(&snap) {
         Ok(s) => {
             println!("{s}");
@@ -244,9 +260,18 @@ fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
     }
 }
 
-fn run_demo_json() -> i32 {
+fn run_demo_json(cli: &Cli) -> i32 {
     let backend = PreviewBackend::new();
     let snap = backend.snapshot();
+    if let Some(p) = &cli.csv_out {
+        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    }
+    if !cli.json {
+        return 0;
+    }
     match serde_json::to_string_pretty(&snap) {
         Ok(s) => {
             println!("{s}");
@@ -272,6 +297,15 @@ fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
     if let Some(err) = &snap.capture.error {
         eprintln!("networkpanda: {err}");
         return 1;
+    }
+    if let Some(p) = &cli.csv_out {
+        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    }
+    if !cli.json {
+        return 0;
     }
     match serde_json::to_string_pretty(&snap) {
         Ok(s) => {
@@ -305,7 +339,7 @@ fn main() {
         std::process::exit(run_scan_only(&cli));
     }
 
-    let headless_json = cli.json
+    let headless_json = (cli.json || cli.csv_out.is_some())
         && (cli.replay.is_some() || cli.seconds.is_some() || cli.demo)
         && cli.screenshot.is_none();
     if headless_json {
@@ -315,10 +349,10 @@ fn main() {
         if let Some(secs) = cli.seconds {
             std::process::exit(run_live_json(&cli, secs));
         }
-        std::process::exit(run_demo_json());
+        std::process::exit(run_demo_json(&cli));
     }
-    if cli.json && cli.replay.is_none() && cli.seconds.is_none() && !cli.demo {
-        eprintln!("networkpanda: --json needs --replay FILE, --scan-only, --demo or --seconds N");
+    if (cli.json || cli.csv_out.is_some()) && cli.replay.is_none() && cli.seconds.is_none() && !cli.demo {
+        eprintln!("networkpanda: --json/--csv needs --replay FILE, --scan-only, --demo or --seconds N");
         std::process::exit(2);
     }
 

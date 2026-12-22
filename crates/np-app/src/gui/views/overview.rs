@@ -1,5 +1,5 @@
 use crate::gui::views::status_dot;
-use crate::gui::{theme, widgets as w, UiState, View};
+use crate::gui::{theme, widgets as w, UiState};
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use np_core::model::{Device, Finding, Snapshot, Totals};
 use eframe::egui::Color32;
@@ -311,12 +311,33 @@ fn draw_vitals(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &UiS
                     verdict_col,
                 );
                 painter.text(
-                    Pos2::new(x, cy + 25.0),
+                    Pos2::new(x, cy + 18.0),
                     Align2::LEFT_CENTER,
                     w::fit_text(painter, &verdict_detail, &theme::sans(11.0), cw - 12.0),
                     theme::sans(11.0),
                     theme::DIM,
                 );
+                if rect.height() >= 70.0 {
+                    let first_action = match verdict.as_str() {
+                        "Act now" => "Open Threats, triage critical findings first",
+                        "Check" => "Review flagged devices in Devices",
+                        "Watch" => "Glance at watch devices in Devices",
+                        _ => "Scan again to refresh discovery",
+                    };
+                    let sq = 6.0;
+                    painter.rect_filled(
+                        Rect::from_min_size(Pos2::new(x, cy + 33.0 - sq / 2.0), Vec2::new(sq, sq)),
+                        egui::CornerRadius::ZERO,
+                        verdict_col,
+                    );
+                    painter.text(
+                        Pos2::new(x + sq + 6.0, cy + 33.0),
+                        Align2::LEFT_CENTER,
+                        w::fit_text(painter, first_action, &theme::sans_md(11.0), cw - sq - 14.0),
+                        theme::sans_md(11.0),
+                        verdict_col,
+                    );
+                }
             }
         }
         x += cw;
@@ -670,14 +691,14 @@ fn draw_findings_section(
         }
         let sev_col = theme::severity_color(f.severity);
         let age_txt = w::age_from(f.last_seen, snap.now);
-        let age_font = theme::sans(10.5);
+        let age_font = theme::sans_md(10.5);
         let aw = w::measure(painter, &age_txt, &age_font);
         painter.text(
             Pos2::new(row.right() - 4.0, row.top() + 12.0),
             Align2::RIGHT_CENTER,
             &age_txt,
             age_font,
-            theme::FAINT,
+            theme::DIM,
         );
         let sev_txt = f.severity.label();
         let sev_font = theme::sans_md(10.5);
@@ -730,9 +751,16 @@ fn draw_findings_section(
                 Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
             );
         }
+        painter.text(
+            Pos2::new(row.right() - 10.0, row.top() + 30.0),
+            Align2::RIGHT_CENTER,
+            "›",
+            theme::sans_sb(12.0),
+            theme::TEXT,
+        );
+        let _ = resp.clone().on_hover_text(format!("Open “{}” in Threats", f.title));
         if resp.clicked() {
-            state.selected_finding = Some(f.id.clone());
-            state.view = View::Threats;
+            state.open_finding(f.id.clone(), false);
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

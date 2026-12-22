@@ -109,6 +109,7 @@ OPTIONS:
     --delay-ms <MS>       Screenshot settle delay (default 1200)
     --seconds <N>         Live capture duration for --json headless runs
     --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
+    --csv <FILE>          Write the flow table as CSV and exit (with --demo, --replay or --seconds)
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help

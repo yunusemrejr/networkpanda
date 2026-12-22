@@ -517,7 +517,21 @@ pub fn default_report_dir() -> PathBuf {
 
 pub fn write_html_to(snap: &Snapshot, profile: &Profile, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let path = dir.join(format!("networkpanda-report-{}.html", file_stamp(snap.now)));
+    let base = dir.join(format!("networkpanda-report-{}.html", file_stamp(snap.now)));
+    let mut path = base.clone();
+    let mut n = 1;
+    while path.exists() {
+        let stem = format!(
+            "networkpanda-report-{}-{}",
+            file_stamp(snap.now),
+            n
+        );
+        path = dir.join(format!("{stem}.html"));
+        n += 1;
+        if n > 999 {
+            return Err("too many same-second reports; aborting write".to_owned());
+        }
+    }
     std::fs::write(&path, report_html(snap, profile))
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     Ok(path)

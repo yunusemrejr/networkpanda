@@ -253,6 +253,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 } else {
                     "No devices match this filter"
                 };
+                let hint = if snap.devices.is_empty() {
+                    "Press S to scan the network"
+                } else {
+                    "Try clearing the search box or widening the filter"
+                };
                 painter.text(
                     Pos2::new(list_rect.center().x, list_top + 28.0),
                     Align2::CENTER_CENTER,
@@ -263,9 +268,9 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 painter.text(
                     Pos2::new(list_rect.center().x, list_top + 48.0),
                     Align2::CENTER_CENTER,
-                    "Press S to scan the network",
+                    &hint,
                     theme::sans(11.0),
-                    theme::FAINT,
+                    theme::DIM,
                 );
             } else {
                 let list_painter = painter.with_clip_rect(list_rect);
