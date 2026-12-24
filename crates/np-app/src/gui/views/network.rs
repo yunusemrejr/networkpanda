@@ -1,4 +1,3 @@
-use crate::gui::views::status_dot;
 use crate::gui::{theme, widgets as w, Backend, UiState};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -20,17 +19,22 @@ pub fn show(
     if area.width() < 320.0 || area.height() < 220.0 {
         return;
     }
-    let gap = 24.0;
+    let compact_view = area.width() < 760.0;
+    let gap = if compact_view { 14.0 } else { 24.0 };
     let bottom_h = (area.height() * 0.25).clamp(126.0, 160.0);
     let top_h = (area.height() - bottom_h - gap).max(180.0);
     let bottom_top = area.top() + top_h + gap;
     let bottom_h = (area.bottom() - bottom_top).max(60.0);
-    let left_w = (area.width() * 0.62).floor();
+    let left_w = (area.width() * if compact_view { 0.56 } else { 0.62 }).floor();
     let right_w = area.width() - left_w - gap;
 
     let map_rect = Rect::from_min_size(area.min, Vec2::new(left_w, top_h));
     let right_x = area.left() + left_w + gap;
-    let scan_h = (top_h * 0.30).clamp(132.0, 148.0);
+    let scan_h = if compact_view {
+        (top_h * 0.32).clamp(112.0, 124.0)
+    } else {
+        (top_h * 0.30).clamp(132.0, 148.0)
+    };
     let scan_rect = Rect::from_min_size(Pos2::new(right_x, area.top()), Vec2::new(right_w, scan_h));
     let ml_rect = Rect::from_min_size(
         Pos2::new(right_x, area.top() + scan_h + gap),
@@ -84,12 +88,12 @@ fn draw_topology_node(
         painter.circle_stroke(
             pos,
             radius + 5.5,
-            Stroke::new(1.3, theme::alpha(theme::CYAN, 190)),
+            Stroke::new(1.3, theme::alpha(theme::ACCENT, 190)),
         );
         painter.circle_stroke(
             pos,
             radius + 8.5,
-            Stroke::new(1.0, theme::alpha(theme::CYAN, 70)),
+            Stroke::new(1.0, theme::alpha(theme::ACCENT, 70)),
         );
     } else if hovered {
         painter.circle_stroke(pos, radius + 4.5, Stroke::new(1.0, theme::alpha(rcol, 170)));
@@ -224,7 +228,7 @@ fn draw_map(
             "{} devices · traffic-weighted",
             snap.devices.len()
         )),
-        theme::CYAN,
+        theme::ACCENT,
     );
     if content.width() < 140.0 || content.height() < 90.0 {
         return;
@@ -273,13 +277,18 @@ fn draw_map(
         .fold(0.0f32, f32::max)
         .max(0.5);
 
+    let compact = content.width() < 330.0;
     let cx = content.center().x;
     let top = content.top();
     let bottom = content.bottom();
     let footer_h = 24.0;
     let map_bottom = bottom - footer_h;
     let h = (map_bottom - top).max(80.0);
-    let col_off = (content.width() * 0.275).clamp(104.0, 210.0);
+    let col_off = if compact {
+        (content.width() * 0.22).clamp(56.0, 84.0)
+    } else {
+        (content.width() * 0.275).clamp(104.0, 210.0)
+    };
     let gw_pos = gw.map(|_| Pos2::new(cx, top + 20.0));
     let local_pos = local.map(|_| Pos2::new(cx, top + h * 0.48));
     let rows_cap = ((h - 84.0) / 39.0).floor().clamp(2.0, 7.0) as usize;
@@ -306,9 +315,9 @@ fn draw_map(
             let rate = (l.down_mbps + l.up_mbps).max(0.0);
             let norm = (rate / max_rate).clamp(0.0, 1.0);
             let col = if l.down_mbps >= l.up_mbps {
-                theme::CYAN
+                theme::ACCENT
             } else {
-                theme::MAGENTA
+                theme::UPLOAD
             };
             let dimmed = focus_ip.is_some() && focus_ip != Some(l.ip);
             let base_alpha = if dimmed { 0.25 } else { 1.0 };
@@ -342,9 +351,9 @@ fn draw_map(
             let norm = (rate / max_rate).clamp(0.0, 1.0);
             let down_wins = d.down_mbps >= d.up_mbps;
             let col = if down_wins {
-                theme::CYAN
+                theme::ACCENT
             } else {
-                theme::MAGENTA
+                theme::UPLOAD
             };
             let dimmed = focus_ip.is_some() && focus_ip != Some(d.ip);
             let alpha_scale = if dimmed { 0.22 } else { 1.0 };
@@ -381,7 +390,11 @@ fn draw_map(
     }
 
     let more = others.len().saturating_sub(shown);
-    let label_max = ((content.width() * 0.5) - col_off - 22.0).clamp(52.0, 118.0);
+    let label_max = if compact {
+        ((content.width() * 0.5) - col_off - 6.0).clamp(48.0, 70.0)
+    } else {
+        ((content.width() * 0.5) - col_off - 22.0).clamp(52.0, 118.0)
+    };
     let mut hovered_node: Option<&Device> = None;
 
     for (idx, (pos, d, is_side, is_gw)) in positions.iter().enumerate() {
@@ -431,7 +444,7 @@ fn draw_map(
         let dimmed = focus_ip.is_some() && !selected;
         let name = state.device_label(d);
         let label_col = if selected || hovered {
-            theme::CYAN
+            theme::ACCENT
         } else if dimmed {
             theme::alpha(theme::DIM, 110)
         } else {
@@ -583,7 +596,13 @@ fn draw_map(
             d.risk_level.label()
         );
         let font = theme::sans_md(10.5);
-        let fitted = w::fit_text(painter, &txt, &font, content.width() - 150.0);
+        let show_hint = !compact;
+        let fitted = w::fit_text(
+            painter,
+            &txt,
+            &font,
+            content.width() - if show_hint { 150.0 } else { 0.0 },
+        );
         painter.text(
             Pos2::new(content.left(), fy),
             Align2::LEFT_CENTER,
@@ -593,7 +612,7 @@ fn draw_map(
         );
         let hint = "double-click opens";
         let hw = w::measure(painter, hint, &theme::sans(10.0));
-        if content.right() - hw > content.left() + 200.0 {
+        if show_hint && content.right() - hw > content.left() + 200.0 {
             painter.text(
                 Pos2::new(content.right(), fy),
                 Align2::RIGHT_CENTER,
@@ -611,16 +630,15 @@ fn draw_map(
             ("Critical", RiskLevel::Critical),
         ] {
             let col = theme::risk_color(lvl);
-            status_dot(painter, Pos2::new(fx + 4.0, fy), col, false);
             let lw = w::measure(painter, label, &theme::sans(10.0));
             painter.text(
-                Pos2::new(fx + 12.0, fy),
+                Pos2::new(fx, fy),
                 Align2::LEFT_CENTER,
                 label,
                 theme::sans(10.0),
-                theme::FAINT,
+                col,
             );
-            fx += 12.0 + lw + 12.0;
+            fx += lw + 12.0;
         }
         let hint = "width = traffic · click to focus";
         let hw = w::measure(painter, hint, &theme::sans(10.0));
@@ -670,14 +688,17 @@ fn draw_scan(
         rect,
         "Scan network",
         Some(&status_right),
-        if running { theme::CYAN } else { theme::MAGENTA },
+        if running { theme::ACCENT } else { theme::UPLOAD },
     );
     if content.width() < 100.0 || content.height() < 50.0 {
         return;
     }
+    let compact = content.width() < 220.0;
     let left = content.left();
     let top = content.top();
-    let btn = Rect::from_min_size(Pos2::new(left, top), Vec2::new(94.0, 30.0));
+    let btn_w = if compact { 86.0 } else { 94.0 };
+    let cancel_w = if compact { 56.0 } else { 62.0 };
+    let btn = Rect::from_min_size(Pos2::new(left, top), Vec2::new(btn_w, 30.0));
     let resp = ui.interact(
         btn,
         ui.scope_id().with("scan-now-btn"),
@@ -696,23 +717,26 @@ fn draw_scan(
             Stroke::new(1.0, theme::BORDER),
             StrokeKind::Inside,
         );
-        let spin_c = Pos2::new(btn.left() + 16.0, btn.center().y);
+        let spin_c = Pos2::new(btn.left() + 14.0, btn.center().y);
         let a0 = (time * 4.5) as f32;
         for k in 0..8 {
             let ang = a0 + k as f32 * std::f32::consts::TAU / 8.0;
             let p = spin_c + Vec2::new(ang.cos(), ang.sin()) * 4.0;
             let a = (50 + k * 24) as u8;
-            painter.circle_filled(p, 1.1, theme::alpha(theme::CYAN, a));
+            painter.circle_filled(p, 1.1, theme::alpha(theme::ACCENT, a));
         }
         painter.text(
-            Pos2::new(btn.center().x + 8.0, btn.center().y),
+            Pos2::new(btn.center().x + 6.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scanning…",
-            theme::sans_md(11.5),
+            theme::sans_md(11.0),
             theme::DIM,
         );
         // Cancel control while a scan is running.
-        let cancel = Rect::from_min_size(Pos2::new(btn.right() + 8.0, top), Vec2::new(62.0, 30.0));
+        let cancel = Rect::from_min_size(
+            Pos2::new(btn.right() + 8.0, top),
+            Vec2::new(cancel_w, 30.0),
+        );
         let cresp = ui.interact(
             cancel,
             ui.scope_id().with("scan-cancel-btn"),
@@ -723,7 +747,7 @@ fn draw_scan(
             cancel,
             CornerRadius::same(2),
             if chov {
-                theme::alpha(theme::RED, 40)
+                theme::alpha(theme::CRITICAL, 40)
             } else {
                 theme::PANEL
             },
@@ -731,7 +755,7 @@ fn draw_scan(
         painter.rect_stroke(
             cancel,
             CornerRadius::same(2),
-            Stroke::new(1.0, theme::alpha(theme::RED, 170)),
+            Stroke::new(1.0, theme::alpha(theme::CRITICAL, 170)),
             StrokeKind::Inside,
         );
         painter.text(
@@ -739,7 +763,7 @@ fn draw_scan(
             Align2::CENTER_CENTER,
             "Cancel",
             theme::sans_md(11.0),
-            if chov { theme::TEXT } else { theme::RED },
+            if chov { theme::TEXT } else { theme::CRITICAL },
         );
         if cresp.clicked() {
             backend.request_scan_cancel();
@@ -753,9 +777,9 @@ fn draw_scan(
             btn,
             CornerRadius::same(2),
             if hovered {
-                theme::CYAN
+                theme::ACCENT
             } else {
-                theme::alpha(theme::CYAN, 14)
+                theme::alpha(theme::ACCENT, 14)
             },
         );
         painter.rect_stroke(
@@ -763,7 +787,7 @@ fn draw_scan(
             CornerRadius::same(2),
             Stroke::new(
                 1.0,
-                theme::alpha(theme::CYAN, if hovered { 255 } else { 150 }),
+                theme::alpha(theme::ACCENT, if hovered { 255 } else { 150 }),
             ),
             StrokeKind::Inside,
         );
@@ -772,7 +796,7 @@ fn draw_scan(
             Align2::CENTER_CENTER,
             "Scan now",
             theme::sans_md(11.5),
-            if hovered { theme::PANEL } else { theme::CYAN },
+            if hovered { theme::PANEL } else { theme::ACCENT },
         );
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -784,9 +808,9 @@ fn draw_scan(
     }
 
     let sx = if running {
-        btn.right() + 80.0
+        btn.right() + 8.0 + cancel_w + 8.0
     } else {
-        btn.right() + 12.0
+        btn.right() + if compact { 10.0 } else { 12.0 }
     };
     let max_w = (content.right() - sx).max(0.0);
     let (status, scol) = if running {
@@ -795,7 +819,7 @@ fn draw_scan(
             theme::DIM,
         )
     } else if let Some(err) = &snap.scan.last_error {
-        (err.clone(), theme::RED)
+        (err.clone(), theme::CRITICAL)
     } else if snap.scan.finished_unix.is_some() {
         (
             format!(
@@ -808,12 +832,17 @@ fn draw_scan(
     } else {
         ("Not scanned yet".to_owned(), theme::DIM)
     };
-    if max_w > 60.0 {
+    if max_w > 48.0 {
         painter.text(
             Pos2::new(sx, btn.center().y),
             Align2::LEFT_CENTER,
-            w::fit_text(painter, &status, &theme::sans(11.0), max_w),
-            theme::sans(11.0),
+            w::fit_text(
+                painter,
+                &status,
+                &theme::sans(if compact { 10.5 } else { 11.0 }),
+                max_w,
+            ),
+            theme::sans(if compact { 10.5 } else { 11.0 }),
             scol,
         );
     }
@@ -838,23 +867,31 @@ fn draw_scan(
             );
         } else {
             let mut x = left;
-            let sub_font = theme::sans_md(11.5);
+            let mut sy = y;
+            let sub_font = theme::sans_md(if compact { 11.0 } else { 11.5 });
             for s in &snap.scan.subnets {
-                let tw = w::measure(painter, s, &sub_font);
-                if x + tw + 20.0 > content.right() {
+                let tw = w::measure(painter, s, &sub_font).min(content.width());
+                if x + tw > content.right() + 0.5 {
+                    if compact && x > left {
+                        x = left;
+                        sy += 17.0;
+                    } else {
+                        break;
+                    }
+                }
+                if sy + 14.0 > max_bottom {
                     break;
                 }
-                status_dot(painter, Pos2::new(x + 4.0, y + 7.0), theme::MAGENTA, false);
                 painter.text(
-                    Pos2::new(x + 14.0, y),
+                    Pos2::new(x, sy),
                     Align2::LEFT_TOP,
-                    s,
+                    w::fit_text(painter, s, &sub_font, content.width()),
                     sub_font.clone(),
                     theme::TEXT,
                 );
-                x += 13.0 + tw + 16.0;
+                x += tw + 16.0;
             }
-            y += 22.0;
+            y = sy + 22.0;
             if y + 14.0 <= max_bottom {
                 let methods = if snap.scan.notes.is_empty() {
                     format!("{} hosts discovered", snap.scan.hosts_found)
@@ -875,10 +912,11 @@ fn draw_scan(
 
 fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
     let ml = &snap.ml;
-    let content = w::panel_with_header(painter, rect, "ML engine", None, theme::VIOLET);
+    let content = w::panel_with_header(painter, rect, "ML engine", None, theme::DNS);
     if content.width() < 100.0 || content.height() < 50.0 {
         return;
     }
+    let compact = content.width() < 260.0;
     let left = content.left();
     let right = content.right();
     let top = content.top();
@@ -888,70 +926,131 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
     } else {
         "—".to_owned()
     };
+    let rate_font = theme::display(if compact { 22.0 } else { 24.0 });
+    let rate_w = w::measure(painter, &rate_txt, &rate_font);
     painter.text(
         Pos2::new(left, top),
         Align2::LEFT_TOP,
         &rate_txt,
-        theme::display(24.0),
-        theme::VIOLET,
+        rate_font.clone(),
+        theme::DNS,
     );
-    let rw = w::measure(painter, &rate_txt, &theme::display(24.0));
-    painter.text(
-        Pos2::new(left + rw + 8.0, top + 13.0),
-        Align2::LEFT_TOP,
-        "inferences per second",
-        theme::sans(11.0),
-        theme::FAINT,
-    );
+    if compact {
+        painter.text(
+            Pos2::new(left + rate_w + 6.0, top + 11.0),
+            Align2::LEFT_TOP,
+            "inferences/s",
+            theme::sans(10.0),
+            theme::FAINT,
+        );
+        if ml.simd_enabled {
+            let tag = "AVX2";
+            let tw = w::measure(painter, tag, &theme::data(9.0));
+            if left + rate_w + 6.0 + 70.0 < right - tw {
+                painter.text(
+                    Pos2::new(right, top + 12.0),
+                    Align2::RIGHT_TOP,
+                    tag,
+                    theme::data(9.0),
+                    theme::FAINT,
+                );
+            }
+        }
+    } else {
+        painter.text(
+            Pos2::new(left + rate_w + 8.0, top + 13.0),
+            Align2::LEFT_TOP,
+            "inferences per second",
+            theme::sans(11.0),
+            theme::FAINT,
+        );
+    }
 
-    let mut y = top + 40.0;
-    let row_h = 21.0;
+    let mut y = top + if compact { 32.0 } else { 40.0 };
     let models = [
-        (
-            "Flow classifier",
-            ml.flow_trees,
-            ml.flow_train_acc,
-            theme::CYAN,
-        ),
+        ("Flow classifier", ml.flow_trees, ml.flow_train_acc, theme::ACCENT),
         (
             "Device fingerprint",
             ml.device_trees,
             ml.device_train_acc,
-            theme::MAGENTA,
+            theme::UPLOAD,
         ),
     ];
-    for (name, trees, acc, _col) in models {
-        if y + row_h > content.bottom() {
-            break;
+    if compact {
+        let row_h = 18.0;
+        for (name, trees, acc, _col) in models {
+            if y + row_h > content.bottom() {
+                break;
+            }
+            let meta = format!("{} trees · {:.0}%", trees, (acc * 100.0).clamp(0.0, 100.0));
+            let meta_font = theme::sans(9.5);
+            let mw = w::measure(painter, &meta, &meta_font);
+            painter.text(
+                Pos2::new(left, y),
+                Align2::LEFT_TOP,
+                w::fit_text(
+                    painter,
+                    name,
+                    &theme::sans_md(10.5),
+                    (content.width() - mw - 8.0).max(40.0),
+                ),
+                theme::sans_md(10.5),
+                theme::TEXT,
+            );
+            painter.text(
+                Pos2::new(right, y),
+                Align2::RIGHT_TOP,
+                meta,
+                meta_font,
+                theme::FAINT,
+            );
+            y += row_h;
         }
-        let meta = format!(
-            "{} · {} trees · {:.0}% fit",
-            name,
-            trees,
-            (acc * 100.0).clamp(0.0, 100.0)
-        );
-        painter.text(
-            Pos2::new(left + 14.0, y),
-            Align2::LEFT_TOP,
-            w::fit_text(painter, &meta, &theme::sans(11.5), content.width() - 16.0),
-            theme::sans(11.5),
-            theme::TEXT,
-        );
-        y += row_h;
+    } else {
+        let row_h = 21.0;
+        for (name, trees, acc, _col) in models {
+            if y + row_h > content.bottom() {
+                break;
+            }
+            let meta = format!(
+                "{} · {} trees · {:.0}% fit",
+                name,
+                trees,
+                (acc * 100.0).clamp(0.0, 100.0)
+            );
+            painter.text(
+                Pos2::new(left + 14.0, y),
+                Align2::LEFT_TOP,
+                w::fit_text(painter, &meta, &theme::sans(11.5), content.width() - 16.0),
+                theme::sans(11.5),
+                theme::TEXT,
+            );
+            y += row_h;
+        }
     }
     if y + 14.0 <= content.bottom() {
-        let stats = format!(
-            "{} flow · {} device · {} weak · {}",
-            w::compact_count(ml.flow_infers),
-            w::compact_count(ml.device_infers),
-            w::compact_count(ml.weak_labels),
-            if ml.simd_enabled { "AVX2" } else { "scalar" },
-        );
+        let stats = if compact {
+            format!(
+                "{} flow · {} dev · {} weak",
+                w::compact_count(ml.flow_infers),
+                w::compact_count(ml.device_infers),
+                w::compact_count(ml.weak_labels),
+            )
+        } else {
+            format!(
+                "{} flow · {} device · {} weak · {}",
+                w::compact_count(ml.flow_infers),
+                w::compact_count(ml.device_infers),
+                w::compact_count(ml.weak_labels),
+                if ml.simd_enabled { "AVX2" } else { "scalar" },
+            )
+        };
+        let stats_font = theme::sans(if compact { 10.0 } else { 10.5 });
         painter.text(
             Pos2::new(left, y),
             Align2::LEFT_TOP,
-            w::fit_text(painter, &stats, &theme::sans(10.5), content.width()),
-            theme::sans(10.5),
+            w::fit_text(painter, &stats, &stats_font, content.width()),
+            stats_font,
             theme::FAINT,
         );
     }
@@ -959,6 +1058,67 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
     let mut classes: Vec<&np_core::model::ClassTotal> =
         snap.class_totals.iter().filter(|c| c.bytes > 0).collect();
     classes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
+    if compact {
+        let row_h = 21.0;
+        let list_top = y + 34.0;
+        if !classes.is_empty() && list_top + row_h <= content.bottom() {
+            w::caption(
+                painter,
+                Pos2::new(left, y + 21.0),
+                "Top classes by traffic",
+                theme::FAINT,
+            );
+            let max_rows = (((content.bottom() - list_top) / row_h).floor() as usize)
+                .clamp(1, 6)
+                .min(classes.len());
+            let max_bytes = classes.first().map(|c| c.bytes).unwrap_or(1).max(1);
+            for (idx, c) in classes.iter().take(max_rows).enumerate() {
+                let cy = list_top + idx as f32 * row_h;
+                let value = format!(
+                    "{} · {}",
+                    w::human_bytes(c.bytes),
+                    w::mbps(c.rate_mbps)
+                );
+                let vfont = theme::sans(10.0);
+                let vw = w::measure(painter, &value, &vfont);
+                let col = theme::class_color(&c.label);
+                painter.text(
+                    Pos2::new(left, cy),
+                    Align2::LEFT_TOP,
+                    w::fit_text(
+                        painter,
+                        &c.label,
+                        &theme::sans(10.5),
+                        (content.width() - vw - 8.0).max(30.0),
+                    ),
+                    theme::sans(10.5),
+                    theme::DIM,
+                );
+                painter.text(
+                    Pos2::new(right, cy),
+                    Align2::RIGHT_TOP,
+                    value,
+                    vfont,
+                    theme::FAINT,
+                );
+                let track = Rect::from_min_size(
+                    Pos2::new(left, cy + 14.5),
+                    Vec2::new(content.width(), 3.0),
+                );
+                painter.rect_filled(track, CornerRadius::ZERO, theme::alpha(theme::GRID, 230));
+                let frac = (c.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0);
+                if frac > 0.0 {
+                    let fill = Rect::from_min_size(
+                        track.min,
+                        Vec2::new((track.width() * frac).max(2.0), track.height()),
+                    );
+                    painter.rect_filled(fill, CornerRadius::ZERO, col);
+                }
+            }
+        }
+        return;
+    }
+
     let row_h = 19.0;
     let list_top = y + 36.0;
     if !classes.is_empty() && list_top + row_h <= content.bottom() {
@@ -1022,21 +1182,40 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             snap.scan.hosts_found,
             snap.scan.subnets.len()
         )),
-        theme::SKY,
+        theme::FILE,
     );
     if content.width() < 160.0 || content.height() < 40.0 {
         return;
     }
-    let gap = 18.0;
-    let col_w = ((content.width() - gap * 3.0) / 4.0).max(80.0);
-    let cols = [
-        content.left(),
-        content.left() + col_w + gap,
-        content.left() + (col_w + gap) * 2.0,
-        content.left() + (col_w + gap) * 3.0,
-    ];
+    let compact = content.width() < 720.0;
+    let gap = if compact { 14.0 } else { 18.0 };
+    let avail = (content.width() - gap * 3.0).max(60.0);
+    let (col_ws, cols) = if compact {
+        let weights = [0.22f32, 0.31, 0.27, 0.20];
+        let mut x = content.left();
+        let mut ws = [0.0f32; 4];
+        let mut xs = [0.0f32; 4];
+        for i in 0..4 {
+            ws[i] = avail * weights[i];
+            xs[i] = x;
+            x += ws[i] + gap;
+        }
+        (ws, xs)
+    } else {
+        let w = (avail / 4.0).max(80.0);
+        (
+            [w; 4],
+            [
+                content.left(),
+                content.left() + w + gap,
+                content.left() + (w + gap) * 2.0,
+                content.left() + (w + gap) * 3.0,
+            ],
+        )
+    };
     let top = content.top();
     let bottom = content.bottom();
+    let row_step = if compact { 18.0 } else { 20.0 };
 
     // Col 1: subnets
     w::caption(
@@ -1050,7 +1229,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         painter.text(
             Pos2::new(cols[0], y),
             Align2::LEFT_TOP,
-            w::fit_text(painter, "None scanned yet", &theme::sans(11.0), col_w),
+            w::fit_text(painter, "None scanned yet", &theme::sans(11.0), col_ws[0]),
             theme::sans(11.0),
             theme::FAINT,
         );
@@ -1060,13 +1239,13 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 break;
             }
             painter.text(
-                Pos2::new(cols[0] + 15.0, y),
+                Pos2::new(cols[0], y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, s, &theme::sans_md(11.0), col_w - 16.0),
+                w::fit_text(painter, s, &theme::sans_md(11.0), col_ws[0]),
                 theme::sans_md(11.0),
                 theme::TEXT,
             );
-            y += 20.0;
+            y += row_step;
         }
     }
 
@@ -1102,7 +1281,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         painter.text(
             Pos2::new(cols[1], y),
             Align2::LEFT_TOP,
-            w::fit_text(painter, "No flows yet", &theme::sans(11.0), col_w),
+            w::fit_text(painter, "No flows yet", &theme::sans(11.0), col_ws[1]),
             theme::sans(11.0),
             theme::FAINT,
         );
@@ -1111,23 +1290,33 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             if y + 16.0 > bottom {
                 break;
             }
+            let display = if compact {
+                label.split(" · ").next().unwrap_or(label)
+            } else {
+                label.as_str()
+            };
             let bytes_txt = w::human_bytes(*bytes);
             let bw = w::measure(painter, &bytes_txt, &theme::sans(10.0));
             painter.text(
-                Pos2::new(cols[1] + 15.0, y),
+                Pos2::new(cols[1], y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, label, &theme::sans(11.0), col_w - 20.0 - bw),
+                w::fit_text(
+                    painter,
+                    display,
+                    &theme::sans(11.0),
+                    (col_ws[1] - bw - 8.0).max(30.0),
+                ),
                 theme::sans(11.0),
                 theme::DIM,
             );
             painter.text(
-                Pos2::new(cols[1] + col_w, y),
+                Pos2::new(cols[1] + col_ws[1], y),
                 Align2::RIGHT_TOP,
                 bytes_txt,
                 theme::sans(10.0),
                 theme::FAINT,
             );
-            y += 20.0;
+            y += row_step;
         }
     }
 
@@ -1142,7 +1331,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 painter,
                 "Run a scan to refresh discovery and services",
                 &theme::sans(11.0),
-                col_w,
+                col_ws[2],
             ),
             theme::sans(11.0),
             theme::FAINT,
@@ -1152,9 +1341,9 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             painter.text(
                 Pos2::new(cols[2], y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, err, &theme::sans(11.0), col_w),
+                w::fit_text(painter, err, &theme::sans(11.0), col_ws[2]),
                 theme::sans(11.0),
-                theme::RED,
+                theme::CRITICAL,
             );
             y += 20.0;
         }
@@ -1164,7 +1353,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 hidden_notes = snap.scan.notes.len().saturating_sub(idx);
                 break;
             }
-            let note_lines = w::wrap_two_lines(painter, note, &theme::sans(11.0), col_w - 18.0);
+            let note_lines = w::wrap_two_lines(painter, note, &theme::sans(11.0), col_ws[2]);
             let max_lines = if y + 27.0 <= bottom { 2 } else { 1 };
             let mut drawn = 0usize;
             for line in note_lines.iter().take(max_lines) {
@@ -1172,7 +1361,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                     break;
                 }
                 painter.text(
-                    Pos2::new(cols[2] + 15.0, y),
+                    Pos2::new(cols[2], y),
                     Align2::LEFT_TOP,
                     line,
                     theme::sans(11.0),
@@ -1185,17 +1374,20 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 hidden_notes = snap.scan.notes.len().saturating_sub(idx);
                 break;
             }
-            if drawn < note_lines.len() || note_lines.len() > 1 && drawn == 1 {
-                // Note continued past available rows; count remaining notes as hidden.
-            }
+            let _ = drawn;
             y += 3.0;
         }
         if hidden_notes > 0 && y + 12.0 <= bottom {
             painter.text(
-                Pos2::new(cols[2] + 15.0, y),
+                Pos2::new(cols[2], y),
                 Align2::LEFT_TOP,
-                format!("+{hidden_notes} more in Discovery"),
-                theme::sans(11.0),
+                w::fit_text(
+                    painter,
+                    &format!("+{hidden_notes} more notes"),
+                    &theme::sans(10.5),
+                    col_ws[2],
+                ),
+                theme::sans(10.5),
                 theme::FAINT,
             );
         }
@@ -1226,21 +1418,15 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             if y + 16.0 > bottom {
                 break;
             }
-            status_dot(
-                painter,
-                Pos2::new(cols[3] + 4.0, y + 7.0),
-                theme::LIME,
-                false,
-            );
             let label = format!("{} × {}", method, count);
             painter.text(
-                Pos2::new(cols[3] + 15.0, y),
+                Pos2::new(cols[3], y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, &label, &theme::sans(11.0), col_w - 16.0),
+                w::fit_text(painter, &label, &theme::sans(11.0), col_ws[3]),
                 theme::sans(11.0),
                 theme::DIM,
             );
-            y += 20.0;
+            y += row_step;
         }
     }
     let _ = state;

@@ -219,13 +219,9 @@ pub fn panel_with_header(
     if rect.width() < 80.0 || rect.height() < 30.0 {
         return rect.shrink(4.0);
     }
-    let x = rect.left() + 25.0;
+    let x = rect.left() + 14.0;
     let y = rect.top() + 12.0;
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(rect.left() + 14.0, y + 5.0), Vec2::new(5.0, 5.0)),
-        CornerRadius::ZERO,
-        accent,
-    );
+    let _ = accent;
     painter.text(
         Pos2::new(x, y),
         Align2::LEFT_TOP,
@@ -234,13 +230,13 @@ pub fn panel_with_header(
         theme::TEXT,
     );
     if let Some(right) = right_label {
-        let f = theme::sans(11.0);
-        let max_w = rect.width() - 200.0;
+        let f = theme::sans(10.5);
+        let max_w = (rect.width() - 120.0).max(20.0);
         if max_w > 20.0 {
             let fitted = fit_text(painter, right, &f, max_w);
             let w = text_width(painter, &fitted, &f);
             painter.text(
-                Pos2::new(rect.right() - 14.0 - w, y + 2.0),
+                Pos2::new(rect.right() - 14.0 - w, y + 2.5),
                 Align2::LEFT_TOP,
                 fitted,
                 f,
@@ -295,7 +291,7 @@ pub fn chip_widget(
     label: &str,
     color: Color32,
     selected: bool,
-    dot: bool,
+    _dot: bool,
     tooltip: Option<&str>,
 ) -> Response {
     let font = theme::sans_md(11.0);
@@ -304,30 +300,21 @@ pub fn chip_widget(
         .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
         .size()
         .x;
-    let w = text_w + 18.0 + if dot { 11.0 } else { 0.0 };
+    let w = text_w + 18.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter();
     if hovered && !selected {
         painter.rect_filled(rect, CornerRadius::ZERO, theme::alpha(theme::RAISED, 150));
     }
-    let mut x = rect.left() + 8.0;
-    if dot {
-        painter.circle_filled(Pos2::new(x + 2.5, rect.center().y - 1.0), 2.5, color);
-        x += 11.0;
-    }
-    let txt_color = if selected {
-        if dot {
-            theme::TEXT
-        } else {
-            theme::CYAN
-        }
+    let txt_color = if selected || hovered {
+        theme::TEXT
     } else {
         theme::DIM
     };
     let g = painter.layout_no_wrap(label.to_owned(), font, txt_color);
     painter.galley(
-        Pos2::new(x, rect.center().y - 1.0 - g.size().y * 0.5),
+        Pos2::new(rect.left() + 9.0, rect.center().y - 1.0 - g.size().y * 0.5),
         g,
         txt_color,
     );
@@ -567,10 +554,10 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     };
 
     for (idx, series) in up.iter().enumerate() {
-        draw_series(series, theme::MAGENTA, idx == 0, 1.4);
+        draw_series(series, theme::UPLOAD, idx == 0, 1.4);
     }
     for (idx, series) in down.iter().enumerate() {
-        draw_series(series, theme::CYAN, idx == 0, 1.6);
+        draw_series(series, theme::ACCENT, idx == 0, 1.6);
     }
 
     // Last-point marker for down
@@ -578,7 +565,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         if last.is_finite() {
             let y = plot.bottom() - (*last / top_value).clamp(0.0, 1.0) * plot.height();
             let p = Pos2::new(plot.right(), y);
-            painter.circle_filled(p, 3.0, theme::CYAN);
+            painter.circle_filled(p, 3.0, theme::ACCENT);
         }
     }
 }
@@ -675,6 +662,53 @@ pub fn wrap_two_lines(painter: &Painter, text: &str, font: &FontId, max_width: f
     let rest = words[idx..].join(" ");
     lines.push(first);
     lines.push(fit_text(painter, &rest, font, max_width));
+    lines
+}
+
+/// Wrap text into at most `max_lines` lines, ellipsizing the last line when it overflows.
+pub fn wrap_lines(
+    painter: &Painter,
+    text: &str,
+    font: &FontId,
+    max_width: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 || max_width <= 2.0 || text.is_empty() {
+        return Vec::new();
+    }
+    if max_lines == 1 {
+        return vec![fit_text(painter, text, font, max_width)];
+    }
+    if text_width(painter, text, font) <= max_width {
+        return vec![text.to_owned()];
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut idx = 0usize;
+    while idx < words.len() {
+        let trial = if cur.is_empty() {
+            words[idx].to_owned()
+        } else {
+            format!("{cur} {}", words[idx])
+        };
+        if text_width(painter, &trial, font) > max_width && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            if lines.len() >= max_lines - 1 {
+                break;
+            }
+        } else {
+            cur = trial;
+            idx += 1;
+        }
+    }
+    if idx < words.len() {
+        let rest = words[idx..].join(" ");
+        lines.push(fit_text(painter, &rest, font, max_width));
+    } else if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines.truncate(max_lines);
     lines
 }
 

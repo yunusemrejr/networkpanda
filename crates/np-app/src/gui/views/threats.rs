@@ -1,4 +1,4 @@
-use crate::gui::views::{search_box, status_dot};
+use crate::gui::views::search_box;
 use crate::gui::{theme, widgets as w, UiState};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Painter, Pos2, Rect, Sense, Stroke,
@@ -167,7 +167,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             if w::chip_widget(
                 ui,
                 "All",
-                theme::CYAN,
+                theme::ACCENT,
                 state.threat_severity.is_none(),
                 false,
                 None,
@@ -177,11 +177,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 chosen_sev = Some(None);
             }
             for (sev, title, col) in [
-                (Severity::Critical, "Critical", theme::RED),
-                (Severity::High, "High", theme::ORANGE),
-                (Severity::Medium, "Medium", theme::AMBER),
-                (Severity::Low, "Low", theme::SKY),
-                (Severity::Info, "Info", theme::BLUE),
+                (Severity::Critical, "Critical", theme::CRITICAL),
+                (Severity::High, "High", theme::HIGH),
+                (Severity::Medium, "Medium", theme::WARN),
+                (Severity::Low, "Low", theme::FILE),
+                (Severity::Info, "Info", theme::INFO),
             ] {
                 let short = format!("{} {}", title, sev_counts(sev));
                 if w::chip_widget(
@@ -220,8 +220,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     let body_top = chips_y + 26.0 + 10.0;
-    let gap = 24.0;
-    let left_w = (area.width() * 0.4).clamp(330.0, 450.0);
+    let compact = area.width() < 860.0;
+    let gap = if compact { 14.0 } else { 24.0 };
+    let left_w = if compact {
+        (area.width() * 0.43).clamp(220.0, 280.0)
+    } else {
+        (area.width() * 0.4).clamp(330.0, 450.0)
+    };
     let list_rect = Rect::from_min_size(
         Pos2::new(area.left(), body_top),
         Vec2::new(left_w, (area.bottom() - body_top).max(80.0)),
@@ -311,16 +316,16 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 (
                     "No active findings",
                     "New issues will appear here as traffic is analysed.",
-                    theme::LIME,
+                    theme::OK,
                 )
             } else {
                 (
                     "No findings match this filter",
                     "Clear the search, choose All, or switch to Muted.",
-                    theme::AMBER,
+                    theme::WARN,
                 )
             };
-            status_dot(&painter, Pos2::new(c.x, c.y - 20.0), dot_col, false);
+            let _ = dot_col;
             painter.text(
                 Pos2::new(c.x, c.y - 2.0),
                 Align2::CENTER_CENTER,
@@ -362,12 +367,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                     list_painter.rect_filled(
                                         row,
                                         egui::CornerRadius::ZERO,
-                                        theme::alpha(theme::CYAN, 18),
+                                        theme::alpha(theme::ACCENT, 18),
                                     );
                                     list_painter.rect_stroke(
                                         row,
                                         egui::CornerRadius::ZERO,
-                                        egui::Stroke::new(1.0, theme::alpha(theme::CYAN, 80)),
+                                        egui::Stroke::new(1.0, theme::alpha(theme::ACCENT, 80)),
                                         egui::StrokeKind::Inside,
                                     );
                                 } else if resp.hovered() {
@@ -406,7 +411,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                         Align2::LEFT_CENTER,
                                         "MUTED",
                                         theme::sans_md(9.5),
-                                        theme::AMBER,
+                                        theme::WARN,
                                     );
                                 }
                                 let age_txt = w::age_from(f.last_seen, snap.now);
@@ -479,7 +484,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 detail_rect,
                 "Summary",
                 Some("no matches"),
-                theme::AMBER,
+                theme::WARN,
             );
             if content.width() < 160.0 || content.height() < 80.0 {
                 return;
@@ -496,7 +501,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     "No matching findings"
                 },
                 theme::display(24.0),
-                theme::AMBER,
+                theme::WARN,
             );
             y += 40.0;
             let sub = if state.show_muted_findings {
@@ -521,7 +526,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 detail_rect,
                 "Summary",
                 Some("nothing active"),
-                theme::LIME,
+                theme::OK,
             );
             if content.width() < 160.0 || content.height() < 80.0 {
                 return;
@@ -534,7 +539,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Align2::LEFT_TOP,
                 "All clear",
                 theme::display(26.0),
-                theme::LIME,
+                theme::OK,
             );
             y += 40.0;
             let sub = if snap.devices.is_empty() {
@@ -553,19 +558,23 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             w::caption(&painter, Pos2::new(left, y), "What we watch", theme::FAINT);
             y += 22.0;
             let checks = [
-                ("Port scans and risky exposed services", theme::CYAN),
-                ("DNS tunneling and data exfiltration", theme::VIOLET),
-                ("Device anomalies and unusual traffic", theme::AMBER),
+                ("Port scans and risky exposed services", theme::ACCENT),
+                ("DNS tunneling and data exfiltration", theme::DNS),
+                ("Device anomalies and unusual traffic", theme::WARN),
             ];
             for (txt, col) in checks {
                 if y + 22.0 > content.bottom() {
                     break;
                 }
-                status_dot(&painter, Pos2::new(left + 4.0, y + 7.5), col, false);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(left, y + 2.0), Vec2::new(2.0, 11.0)),
+                    egui::CornerRadius::ZERO,
+                    col,
+                );
                 painter.text(
-                    Pos2::new(left + 16.0, y),
+                    Pos2::new(left + 11.0, y),
                     Align2::LEFT_TOP,
-                    w::fit_text(&painter, txt, &theme::sans(12.0), right - left - 20.0),
+                    w::fit_text(&painter, txt, &theme::sans(12.0), right - left - 14.0),
                     theme::sans(12.0),
                     theme::TEXT,
                 );
@@ -603,6 +612,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             let left = d_content.left();
             let right = d_content.right();
             let width = (d_content.width() - 8.0).min(820.0);
+            let compact_detail = d_content.width() < 420.0;
             let mut y = d_content.top() + 4.0;
 
             let sev_font = theme::sans_md(11.5);
@@ -635,8 +645,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             }
             y += 30.0;
 
-            let title_galley =
-                w::layout_wrapped(&painter, &f.title, theme::display(22.0), theme::TEXT, width);
+            let title_galley = w::layout_wrapped(
+                &painter,
+                &f.title,
+                theme::display(if compact_detail { 20.0 } else { 22.0 }),
+                theme::TEXT,
+                width,
+            );
             let title_h = title_galley.size().y;
             painter.galley(Pos2::new(left, y), title_galley, theme::TEXT);
             y += title_h + 12.0;
@@ -653,24 +668,33 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 dev_txt.push_str(&ip.to_string());
             }
             if !dev_txt.is_empty() {
+                let dev_max = if compact_detail {
+                    width
+                } else {
+                    (width - 252.0).max(60.0)
+                };
                 painter.text(
                     Pos2::new(left, y + 2.0),
                     Align2::LEFT_CENTER,
-                    w::fit_text(
-                        &painter,
-                        &dev_txt,
-                        &theme::sans_md(12.0),
-                        (width - 252.0).max(60.0),
-                    ),
+                    w::fit_text(&painter, &dev_txt, &theme::sans_md(12.0), dev_max),
                     theme::sans_md(12.0),
                     theme::DIM,
                 );
             }
-            // Action buttons on the right of the entity line.
-            let btn_y = y - 12.0;
-            let open_w = 96.0;
-            let copy_w = 54.0;
-            let mute_w = 76.0;
+            // Action buttons sit beside the entity line on wide panels and on
+            // their own row when the panel is narrow.
+            let (open_w, copy_w, mute_w) = if compact_detail {
+                (88.0, 52.0, 68.0)
+            } else {
+                (96.0, 54.0, 76.0)
+            };
+            let btn_y = if compact_detail {
+                let by = y + 22.0;
+                y = by + 28.0 + 12.0;
+                by
+            } else {
+                y - 12.0
+            };
             let open_rect = Rect::from_min_size(
                 Pos2::new(left + width - open_w, btn_y),
                 Vec2::new(open_w, 28.0),
@@ -691,7 +715,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 if muted { "Unmute" } else { "Mute" },
                 "threat-mute",
                 false,
-                theme::AMBER,
+                theme::WARN,
             ) {
                 let now_muted = state.profile.toggle_finding_muted(&f.id);
                 state.selected_finding = None;
@@ -708,7 +732,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 "Copy",
                 "threat-copy",
                 false,
-                theme::CYAN,
+                theme::ACCENT,
             ) {
                 let brief = finding_brief(f, snap, state);
                 state.copy_text(&ctx, "Finding brief", brief);
@@ -721,12 +745,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     "Open device",
                     "threat-open",
                     true,
-                    theme::CYAN,
+                    theme::ACCENT,
                 ) {
                     state.inspect(ip);
                 }
             }
-            y += 26.0;
+            if !compact_detail {
+                y += 26.0;
+            }
             painter.line_segment(
                 [Pos2::new(left, y), Pos2::new(left + width, y)],
                 Stroke::new(1.0, theme::BORDER),
@@ -750,6 +776,36 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             );
             y += 20.0;
 
+            if y + 54.0 < d_content.bottom() {
+                w::caption(&painter, Pos2::new(left, y), "What to do", sev_col);
+                y += 20.0;
+                let galley = w::layout_wrapped(
+                    &painter,
+                    &f.advice,
+                    theme::sans(12.5),
+                    theme::TEXT,
+                    width - 24.0,
+                );
+                let gh = galley.size().y;
+                if y + gh < d_content.bottom() + 2.0 {
+                    painter.rect_filled(
+                        Rect::from_min_size(Pos2::new(left, y - 4.0), Vec2::new(width, gh + 16.0)),
+                        egui::CornerRadius::ZERO,
+                        theme::alpha(sev_col, 14),
+                    );
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(left, y - 4.0),
+                            Vec2::new(2.0, gh + 16.0),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        sev_col,
+                    );
+                    painter.galley(Pos2::new(left + 13.0, y + 2.0), galley, theme::TEXT);
+                    y += gh + 26.0;
+                }
+            }
+
             if y + 46.0 < d_content.bottom() {
                 w::caption(&painter, Pos2::new(left, y), "Why it matters", theme::FAINT);
                 y += 19.0;
@@ -762,36 +818,6 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     width,
                 );
                 y += 20.0;
-            }
-
-            if y + 54.0 < d_content.bottom() {
-                w::caption(&painter, Pos2::new(left, y), "What to do", sev_col);
-                y += 20.0;
-                let galley = w::layout_wrapped(
-                    &painter,
-                    &f.advice,
-                    theme::sans(12.5),
-                    theme::TEXT,
-                    width - 34.0,
-                );
-                let gh = galley.size().y;
-                if y + gh < d_content.bottom() + 2.0 {
-                    painter.rect_filled(
-                        Rect::from_min_size(Pos2::new(left, y - 4.0), Vec2::new(width, gh + 16.0)),
-                        egui::CornerRadius::ZERO,
-                        theme::alpha(sev_col, 14),
-                    );
-                    painter.rect_filled(
-                        Rect::from_center_size(
-                            Pos2::new(left + 12.0, y + 6.0),
-                            Vec2::new(5.0, 5.0),
-                        ),
-                        egui::CornerRadius::ZERO,
-                        sev_col,
-                    );
-                    painter.galley(Pos2::new(left + 24.0, y + 2.0), galley, theme::TEXT);
-                    y += gh + 26.0;
-                }
             }
 
             if y + 56.0 < d_content.bottom() {
@@ -810,8 +836,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                             if y + 22.0 > d_content.bottom() {
                                 break;
                             }
-                            let ccol = theme::class_color(&fl.class_label);
-                            status_dot(&painter, Pos2::new(left + 4.0, y + 7.0), ccol, false);
+                            let _ccol = theme::class_color(&fl.class_label);
                             let peer = if !fl.peer_label.is_empty() {
                                 format!("{} · {}", fl.peer_label, fl.peer_ip)
                             } else {
@@ -832,7 +857,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 meta_font,
                                 theme::FAINT,
                             );
-                            let max_peer = (width - mw - 26.0).max(40.0);
+                            let max_peer = (width - mw - 12.0).max(40.0);
                             let frow = Rect::from_min_size(
                                 Pos2::new(left, y - 3.0),
                                 Vec2::new(width, 23.0),
@@ -851,7 +876,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                             painter.text(
-                                Pos2::new(left + 16.0, y),
+                                Pos2::new(left + 2.0, y),
                                 Align2::LEFT_TOP,
                                 w::fit_text(&painter, &peer, &theme::sans(12.0), max_peer),
                                 theme::sans(12.0),

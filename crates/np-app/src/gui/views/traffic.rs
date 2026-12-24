@@ -1,4 +1,4 @@
-use crate::gui::views::{search_box, status_dot};
+use crate::gui::views::search_box;
 use crate::gui::{theme, widgets as w, TrafficScope, TrafficSort, UiState};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 if w::chip_widget(
                     ui,
                     "All classes",
-                    theme::CYAN,
+                    theme::ACCENT,
                     current.is_none(),
                     false,
                     None,
@@ -96,11 +96,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let defs: [(TrafficScope, Color32, bool); 5] = [
-                (TrafficScope::All, theme::CYAN, false),
-                (TrafficScope::Active, theme::LIME, true),
-                (TrafficScope::Outbound, theme::CYAN, true),
-                (TrafficScope::Inbound, theme::MAGENTA, true),
-                (TrafficScope::Lan, theme::SKY, true),
+                (TrafficScope::All, theme::ACCENT, false),
+                (TrafficScope::Active, theme::OK, true),
+                (TrafficScope::Outbound, theme::ACCENT, true),
+                (TrafficScope::Inbound, theme::UPLOAD, true),
+                (TrafficScope::Lan, theme::FILE, true),
             ];
             for (scope, col, dot) in defs {
                 let label = format!("{} {}", scope.label(), scope_counts(scope));
@@ -299,7 +299,7 @@ fn sort_header(
     );
     let hovered = resp.hovered();
     let col = if active {
-        theme::CYAN
+        theme::ACCENT
     } else if hovered {
         theme::TEXT
     } else {
@@ -361,7 +361,7 @@ fn draw_table(
         table_rect,
         "Flows",
         Some(header_right),
-        theme::CYAN,
+        theme::ACCENT,
     );
     if content.width() < 180.0 || content.height() < 40.0 {
         return;
@@ -404,7 +404,6 @@ fn draw_table(
     let show_age = content.width() >= 600.0;
     let show_pkts = content.width() >= 500.0;
     let right_edge = content.right() - 9.0;
-    let dot_w = 16.0;
     let age_w = 40.0;
     let pkts_w = 52.0;
     let bytes_w = 66.0;
@@ -412,7 +411,7 @@ fn draw_table(
     let class_w = (content.width() * 0.14).clamp(64.0, 112.0);
     let device_w = (content.width() * 0.17).clamp(76.0, 150.0);
     let x0 = content.left();
-    let x_dev = x0 + dot_w;
+    let x_dev = x0;
     let x_age_r = right_edge;
     let x_pkts_r = if show_age {
         x_age_r - age_w
@@ -545,12 +544,12 @@ fn draw_table(
                             list_painter.rect_filled(
                                 row,
                                 CornerRadius::ZERO,
-                                theme::alpha(theme::CYAN, 20),
+                                theme::alpha(theme::ACCENT, 20),
                             );
                             list_painter.rect_filled(
                                 Rect::from_min_size(row.min, Vec2::new(2.0, row.height())),
                                 CornerRadius::ZERO,
-                                theme::CYAN,
+                                theme::ACCENT,
                             );
                         } else if resp.hovered() {
                             list_painter.rect_filled(
@@ -561,7 +560,6 @@ fn draw_table(
                         }
                         let cy = row.center().y;
                         let ccol = theme::class_color(&f.class_label);
-                        status_dot(&list_painter, Pos2::new(x0 + 5.0, cy), ccol, false);
 
                         let dev = snap
                             .devices
@@ -602,7 +600,7 @@ fn draw_table(
                             },
                         );
                         let (chip_label, chip_col) = if f.own_scan {
-                            ("own scan".to_owned(), theme::CYAN)
+                            ("own scan".to_owned(), theme::ACCENT)
                         } else {
                             (f.class_label.clone(), ccol)
                         };
@@ -620,7 +618,7 @@ fn draw_table(
                             w::mbps(f.rate_mbps),
                             theme::sans_md(11.0),
                             if f.rate_mbps > 0.0 {
-                                theme::CYAN
+                                theme::ACCENT
                             } else {
                                 theme::FAINT
                             },
@@ -749,7 +747,6 @@ fn draw_inspector(
             CornerRadius::ZERO,
             theme::PANEL2,
         );
-        status_dot(painter, Pos2::new(left + 12.0, y + 15.0), ccol, false);
         let src = format!(
             "{}:{}",
             if f.device_ip.is_unspecified() {
@@ -769,13 +766,13 @@ fn draw_inspector(
             f.dst_port
         );
         painter.text(
-            Pos2::new(left + 22.0, y + 11.0),
+            Pos2::new(left + 12.0, y + 11.0),
             Align2::LEFT_TOP,
             w::fit_text(
                 painter,
                 &format!("{src}  ->  {dst}"),
                 &theme::data(11.5),
-                width - 30.0,
+                width - 22.0,
             ),
             theme::data(11.5),
             theme::TEXT,
@@ -792,9 +789,9 @@ fn draw_inspector(
             f.class_label.clone()
         };
         painter.text(
-            Pos2::new(left + 22.0, y + 29.0),
+            Pos2::new(left + 12.0, y + 29.0),
             Align2::LEFT_TOP,
-            w::fit_text(painter, &app, &theme::sans(11.0), width - 30.0),
+            w::fit_text(painter, &app, &theme::sans(11.0), width - 22.0),
             theme::sans(11.0),
             ccol,
         );
@@ -810,7 +807,7 @@ fn draw_inspector(
             (
                 "Rate",
                 format!("{} Mbps", w::mbps(f.rate_mbps)),
-                theme::CYAN,
+                theme::ACCENT,
             ),
             ("Traffic", w::human_bytes(f.bytes), theme::TEXT),
             ("Packets", w::compact_count(f.packets), theme::TEXT),
@@ -979,7 +976,7 @@ fn draw_inspector(
         "Open device",
         "flow-open-dev",
         true,
-        theme::CYAN,
+        theme::ACCENT,
     ) {
         state.inspect(f.device_ip);
     }
@@ -990,7 +987,7 @@ fn draw_inspector(
         "Copy details",
         "flow-copy",
         false,
-        theme::CYAN,
+        theme::ACCENT,
     ) {
         let details = flow_details_text(f, snap, state);
         state.copy_text(ctx, "Flow details", details);

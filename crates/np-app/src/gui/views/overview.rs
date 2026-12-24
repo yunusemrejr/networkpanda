@@ -1,87 +1,108 @@
-use crate::gui::views::status_dot;
 use crate::gui::{theme, widgets as w, UiState, View};
-use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use np_core::model::{Device, Finding, Severity, Snapshot, Totals};
-use eframe::egui::Color32;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
+use np_core::model::{Device, Finding, Recommendation, Severity, Snapshot, Totals};
 
 pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time: f64) {
     let painter = ui.painter().with_clip_rect(rect);
-    let area = rect.shrink2(Vec2::new(22.0, 14.0));
-    if area.width() < 320.0 || area.height() < 200.0 {
+    let area = rect.shrink2(Vec2::new(24.0, 14.0));
+    if area.width() < 300.0 || area.height() < 200.0 {
         return;
     }
+    if area.width() < 860.0 {
+        show_compact(ui, &painter, area, snap, state);
+    } else {
+        show_wide(ui, &painter, area, snap, state);
+    }
+}
 
-    // ---- Instrument strip ----
-    let vitals_h = 110.0_f32.min(area.height() * 0.35);
+fn show_wide(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    snap: &Snapshot,
+    state: &mut UiState,
+) {
+    let vitals_h = 104.0_f32.min(area.height() * 0.30);
     draw_vitals(
         ui,
-        &painter,
+        painter,
         Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)),
         snap,
         state,
+        false,
     );
 
-    let main_top = area.top() + vitals_h + 14.0;
+    let main_top = area.top() + vitals_h + 16.0;
     let main_h = (area.bottom() - main_top).max(120.0);
-    let gap = 24.0;
-    let left_w = ((area.width() - gap) * 0.62).floor();
-    let right_x = area.left() + left_w + gap;
+    let gap = 28.0;
+    let left_w = ((area.width() - gap) * 0.65).floor();
+    let chart_h = (main_h * 0.40).clamp(180.0, 300.0);
 
-    // ---- Left: open traffic plot and device ledger ----
-    let chart_h = (main_h * 0.47).clamp(170.0, 320.0);
     let chart_rect =
         Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(left_w, chart_h));
-    draw_traffic_section(&painter, chart_rect, snap);
+    draw_traffic_section(painter, chart_rect, snap);
 
     let dev_top = chart_rect.bottom() + 16.0;
     let dev_rect = Rect::from_min_max(
         Pos2::new(area.left(), dev_top),
         Pos2::new(area.left() + left_w, area.bottom()),
     );
-    draw_devices_section(ui, &painter, dev_rect, snap, state);
+    draw_devices_section(ui, painter, dev_rect, snap, state);
 
-    // ---- Right: ruled attention ledger ----
-    let side = Rect::from_min_max(
-        Pos2::new(right_x, main_top - 8.0),
+    let rail = Rect::from_min_max(
+        Pos2::new(area.left() + left_w + gap, main_top - 4.0),
         Pos2::new(area.right(), area.bottom()),
     );
-    painter.rect_filled(side, egui::CornerRadius::ZERO, theme::PANEL);
-    painter.line_segment(
-        [side.left_top(), side.left_bottom()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    painter.line_segment(
-        [side.right_top(), side.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    painter.line_segment(
-        [side.left_top(), side.right_top()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    painter.line_segment(
-        [side.left_bottom(), side.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    let inner = side.shrink2(Vec2::new(16.0, 12.0));
-    if inner.width() < 100.0 || inner.height() < 120.0 {
-        return;
-    }
-    let findings_h = (inner.height() * 0.58).floor();
-    let f_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), findings_h));
-    draw_findings_section(ui, &painter, f_rect, snap, state);
-
-    let rec_top = f_rect.bottom() + 10.0;
-    let r_rect = Rect::from_min_max(
-        Pos2::new(inner.left(), rec_top),
-        Pos2::new(inner.right(), inner.bottom()),
-    );
-    draw_actions_section(ui, &painter, r_rect, snap, state);
+    draw_attention_panel(ui, painter, rail, snap, state, false);
 }
 
-fn count_severities(
+fn show_compact(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
     snap: &Snapshot,
-    state: &UiState,
-) -> (usize, usize, usize, usize) {
+    state: &mut UiState,
+) {
+    let vitals_h = 104.0_f32.min(area.height() * 0.30);
+    draw_vitals(
+        ui,
+        painter,
+        Rect::from_min_size(area.min, Vec2::new(area.width(), vitals_h)),
+        snap,
+        state,
+        true,
+    );
+
+    let main_top = area.top() + vitals_h + 12.0;
+    let main_h = (area.bottom() - main_top).max(80.0);
+    let gap = 16.0;
+    let rail_w = ((area.width() - gap) * 0.41).clamp(196.0, 268.0);
+    let chart_w = (area.width() - gap - rail_w).max(220.0);
+    let row_h = (main_h * 0.58).clamp(150.0, 236.0).min((main_h - 54.0).max(120.0));
+
+    let chart_rect =
+        Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(chart_w, row_h));
+    draw_traffic_section(painter, chart_rect, snap);
+
+    let rail = Rect::from_min_max(
+        Pos2::new(area.left() + chart_w + gap, main_top),
+        Pos2::new(area.right(), main_top + row_h),
+    );
+    draw_attention_panel(ui, painter, rail, snap, state, true);
+
+    let dev_top = chart_rect.bottom() + 12.0;
+    if dev_top < area.bottom() - 46.0 {
+        let dev_rect = Rect::from_min_max(
+            Pos2::new(area.left(), dev_top),
+            Pos2::new(area.right(), area.bottom() + 8.0),
+        );
+        draw_devices_section(ui, painter, dev_rect, snap, state);
+    }
+}
+
+fn count_severities(snap: &Snapshot, state: &UiState) -> (usize, usize, usize, usize) {
     let mut muted = 0usize;
     let mut crit_active = 0usize;
     let mut high_active = 0usize;
@@ -93,12 +114,29 @@ fn count_severities(
         }
         active_count += 1;
         match f.severity {
-            np_core::model::Severity::Critical => crit_active += 1,
-            np_core::model::Severity::High => high_active += 1,
+            Severity::Critical => crit_active += 1,
+            Severity::High => high_active += 1,
             _ => {}
         }
     }
     (crit_active, high_active, active_count, muted)
+}
+
+/// Highest-priority unmuted active finding, in the same order the attention rail uses.
+pub(crate) fn top_active_finding<'a>(snap: &'a Snapshot, state: &UiState) -> Option<&'a Finding> {
+    let mut ranked: Vec<&Finding> = snap
+        .findings
+        .iter()
+        .filter(|f| !state.finding_muted(&f.id))
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.severity.rank().cmp(&a.severity.rank()).then_with(|| {
+            b.last_seen
+                .partial_cmp(&a.last_seen)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    ranked.first().copied()
 }
 
 pub(crate) fn verdict_for(
@@ -111,10 +149,10 @@ pub(crate) fn verdict_for(
     let flagged = t.risk_critical + t.risk_suspicious;
     let (label, class, _reason) = crate::report::verdict_label(t, crit_active, high_active, active_count);
     let col = match class {
-        "critical" => theme::RED,
-        "warn" => theme::AMBER,
-        "watch" => theme::CYAN,
-        _ => theme::LIME,
+        "critical" => theme::CRITICAL,
+        "warn" => theme::WARN,
+        "watch" => theme::ACCENT,
+        _ => theme::OK,
     };
     let findings_word = if active_count == 1 { "finding" } else { "findings" };
     let dev_word = if t.risk_watch == 1 { "device" } else { "devices" };
@@ -168,207 +206,13 @@ pub(crate) fn verdict_for(
     }
 }
 
-fn draw_vitals(ui: &mut Ui, painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &mut UiState) {
-    painter.line_segment(
-        [rect.left_top(), rect.right_top()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
-    );
-
-    let t = &snap.totals;
-    let flagged = t.risk_critical + t.risk_suspicious;
-    let down_now = t.down_mbps;
-    let up_now = t.up_mbps;
-    let session_down: u64 = snap.devices.iter().map(|d| d.bytes_down).sum();
-    let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
-    let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
-    let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
-    let (crit_active, high_active, active_count, muted) =
-        count_severities(snap, state);
-    let mute_note = if muted == 1 {
-        " · 1 muted finding".to_owned()
-    } else if muted > 1 {
-        format!(" · {muted} muted findings")
-    } else {
-        String::new()
-    };
-
-    let (verdict, verdict_col, verdict_detail) = verdict_for(
-        t,
-        crit_active,
-        high_active,
-        active_count,
-        &mute_note,
-    );
-
-    let widths = [0.21, 0.22, 0.21, 0.36];
-    let mut x = rect.left() + 4.0;
-    let usable = rect.width() - 8.0;
-    let cy = rect.center().y;
-    for (i, &cwf) in widths.iter().enumerate() {
-        let cw = usable * cwf;
-        if i > 0 {
-            painter.line_segment(
-                [
-                    Pos2::new(x - 8.0, rect.top() + 14.0),
-                    Pos2::new(x - 8.0, rect.bottom() - 14.0),
-                ],
-                Stroke::new(1.0, theme::BORDER),
-            );
-        }
-        match i {
-            0 => {
-                painter.text(
-                    Pos2::new(x, cy - 25.0),
-                    Align2::LEFT_CENTER,
-                    "Devices",
-                    theme::sans_md(11.0),
-                    theme::DIM,
-                );
-                painter.text(
-                    Pos2::new(x, cy + 1.0),
-                    Align2::LEFT_CENTER,
-                    t.devices.to_string(),
-                    theme::display(28.0),
-                    theme::TEXT,
-                );
-                painter.text(
-                    Pos2::new(x, cy + 25.0),
-                    Align2::LEFT_CENTER,
-                    w::fit_text(
-                        painter,
-                        &format!(
-                            "{} online · {} flagged {}",
-                            t.online,
-                            flagged,
-                            if flagged == 1 { "device" } else { "devices" }
-                        ),
-                        &theme::sans(11.0),
-                        cw - 14.0,
-                    ),
-                    theme::sans(11.0),
-                    theme::DIM,
-                );
-            }
-            1 | 2 => {
-                let (label, value, col, session, hist) = if i == 1 {
-                    ("Down", down_now, theme::CYAN, session_down, &down_hist)
-                } else {
-                    ("Up", up_now, theme::MAGENTA, session_up, &up_hist)
-                };
-                painter.text(
-                    Pos2::new(x, cy - 25.0),
-                    Align2::LEFT_CENTER,
-                    label,
-                    theme::sans_md(11.0),
-                    theme::DIM,
-                );
-                let val = w::mbps(value);
-                painter.text(
-                    Pos2::new(x, cy + 1.0),
-                    Align2::LEFT_CENTER,
-                    &val,
-                    theme::display(28.0),
-                    col,
-                );
-                let vw = w::measure(painter, &val, &theme::display(28.0));
-                painter.text(
-                    Pos2::new(x + vw + 6.0, cy + 8.0),
-                    Align2::LEFT_CENTER,
-                    "Mbps".to_owned(),
-                    theme::sans(10.5),
-                    theme::FAINT,
-                );
-                let spark_w = (cw - 96.0).clamp(28.0, 92.0);
-                if vw + 72.0 + spark_w < cw - 10.0 && hist.len() >= 2 {
-                    let spark = Rect::from_min_size(
-                        Pos2::new(x + vw + 70.0, cy - 4.0),
-                        Vec2::new(spark_w, 20.0),
-                    );
-                    w::sparkline(painter, spark, hist, col);
-                }
-                painter.text(
-                    Pos2::new(x, cy + 25.0),
-                    Align2::LEFT_CENTER,
-                    w::fit_text(
-                        painter,
-                        &format!("{} this session", w::human_bytes(session)),
-                        &theme::sans(11.0),
-                        cw - 14.0,
-                    ),
-                    theme::sans(11.0),
-                    theme::DIM,
-                );
-            }
-            _ => {
-                painter.text(
-                    Pos2::new(x, cy - 25.0),
-                    Align2::LEFT_CENTER,
-                    "Verdict",
-                    theme::sans_md(11.0),
-                    theme::DIM,
-                );
-                painter.text(
-                    Pos2::new(x, cy + 1.0),
-                    Align2::LEFT_CENTER,
-                    w::fit_text(painter, &verdict, &theme::display(25.0), cw - 12.0),
-                    theme::display(25.0),
-                    verdict_col,
-                );
-                painter.text(
-                    Pos2::new(x, cy + 18.0),
-                    Align2::LEFT_CENTER,
-                    w::fit_text(painter, &verdict_detail, &theme::sans(11.0), cw - 12.0),
-                    theme::sans(11.0),
-                    theme::DIM,
-                );
-                let first_action = first_action_for(&verdict);
-                let sq = 6.0;
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(x - 8.0, cy + 36.0 - 16.0),
-                        Vec2::new(cw + 16.0, 24.0),
-                    ),
-                    egui::CornerRadius::same(6),
-                    theme::alpha(verdict_col, 60),
-                );
-                painter.rect_filled(
-                    Rect::from_min_size(Pos2::new(x, cy + 36.0 - sq / 2.0), Vec2::new(sq, sq)),
-                    egui::CornerRadius::ZERO,
-                    verdict_col,
-                );
-                let cta_font = if cw < 320.0 { 9.0 } else { 12.0 };
-                painter.text(
-                    Pos2::new(x + sq + 6.0, cy + 36.0),
-                    Align2::LEFT_CENTER,
-                    w::fit_text(painter, first_action, &theme::sans_sb(cta_font), cw - sq - 14.0),
-                    theme::sans_sb(cta_font),
-                    verdict_col,
-                );
-                let cta = Rect::from_min_size(
-                    Pos2::new(x - 10.0, cy + 36.0 - 18.0),
-                    Vec2::new(cw + 20.0, 28.0),
-                );
-                let cta_resp = ui.interact(cta, ui.scope_id().with("verdict-cta"), Sense::click());
-                cta_resp.clone().on_hover_text(first_action);
-                if cta_resp.clicked() {
-                    dispatch_first_action(state, snap, &verdict);
-                }
-            }
-        }
-        x += cw;
-    }
-}
-
+/// Primary action for a verdict when no single active finding supplies one.
 fn first_action_for(verdict: &str) -> &'static str {
     match verdict {
-        "Act now" => "Open Threats, triage critical findings first",
-        "Check" => "Review flagged devices in Devices",
-        "Watch" => "Glance at watch devices in Devices",
-        _ => "Scan again to refresh discovery",
+        "Act now" => "Open Threats",
+        "Check" => "Review devices",
+        "Watch" => "Check flagged devices",
+        _ => "Scan again",
     }
 }
 
@@ -399,17 +243,476 @@ fn dispatch_first_action(state: &mut UiState, snap: &Snapshot, verdict: &str) {
     }
 }
 
+fn finding_device_label(snap: &Snapshot, state: &UiState, f: &Finding) -> String {
+    if let Some(ip) = f.device_ip {
+        if let Some(d) = snap.devices.iter().find(|d| d.ip == ip) {
+            return state.device_label(d);
+        }
+    }
+    f.device_name.clone()
+}
+
+fn finding_evidence(snap: &Snapshot, state: &UiState, f: &Finding) -> String {
+    let dev = finding_device_label(snap, state, f);
+    if dev.is_empty() || f.detail.starts_with(&dev) {
+        f.detail.clone()
+    } else {
+        format!("{dev} · {}", f.detail)
+    }
+}
+
+fn draw_vitals(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    snap: &Snapshot,
+    state: &mut UiState,
+    compact: bool,
+) {
+    let t = &snap.totals;
+    let flagged = t.risk_critical + t.risk_suspicious;
+    let down_now = t.down_mbps;
+    let up_now = t.up_mbps;
+    let session_down: u64 = snap.devices.iter().map(|d| d.bytes_down).sum();
+    let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
+    let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
+    let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
+    let (crit_active, high_active, active_count, muted) = count_severities(snap, state);
+    let mute_note = if muted == 1 {
+        " · 1 muted finding".to_owned()
+    } else if muted > 1 {
+        format!(" · {muted} muted findings")
+    } else {
+        String::new()
+    };
+    let (verdict, verdict_col, verdict_detail) =
+        verdict_for(t, crit_active, high_active, active_count, &mute_note);
+
+    let top = top_active_finding(snap, state);
+    let detail_line = match top {
+        Some(f) => {
+            let dev = finding_device_label(snap, state, f);
+            if dev.is_empty() || f.title.to_lowercase().contains(&dev.to_lowercase()) {
+                f.title.clone()
+            } else {
+                format!("{dev} · {}", f.title)
+            }
+        }
+        None => verdict_detail.clone(),
+    };
+    let action = match top {
+        Some(f) => {
+            let dev = finding_device_label(snap, state, f);
+            if dev.is_empty() {
+                "Triage finding".to_owned()
+            } else {
+                format!("Triage {dev} now")
+            }
+        }
+        None => first_action_for(&verdict).to_owned(),
+    };
+
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, theme::BORDER),
+    );
+
+    if compact {
+        draw_vitals_compact_rows(
+            ui,
+            painter,
+            rect,
+            snap,
+            t,
+            flagged,
+            down_now,
+            up_now,
+            session_down,
+            session_up,
+            &verdict,
+            verdict_col,
+            &detail_line,
+            &action,
+            top,
+            state,
+        );
+        return;
+    }
+
+    let widths = [0.19, 0.21, 0.21, 0.39];
+    let mut x = rect.left();
+    let usable = rect.width();
+    let cy = rect.top() + 49.0;
+    for (i, &cwf) in widths.iter().enumerate() {
+        let cw = usable * cwf;
+        if i > 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(x - 10.0, rect.top() + 14.0),
+                    Pos2::new(x - 10.0, rect.bottom() - 14.0),
+                ],
+                Stroke::new(1.0, theme::BORDER),
+            );
+        }
+        match i {
+            0 => {
+                painter.text(
+                    Pos2::new(x, cy - 26.0),
+                    Align2::LEFT_CENTER,
+                    "Devices",
+                    theme::sans_md(11.0),
+                    theme::DIM,
+                );
+                painter.text(
+                    Pos2::new(x, cy + 2.0),
+                    Align2::LEFT_CENTER,
+                    t.devices.to_string(),
+                    theme::display(28.0),
+                    theme::TEXT,
+                );
+                painter.text(
+                    Pos2::new(x, cy + 26.0),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(
+                        painter,
+                        &format!(
+                            "{} online · {} flagged {}",
+                            t.online,
+                            flagged,
+                            if flagged == 1 { "device" } else { "devices" }
+                        ),
+                        &theme::sans(11.0),
+                        cw - 16.0,
+                    ),
+                    theme::sans(11.0),
+                    theme::DIM,
+                );
+            }
+            1 | 2 => {
+                let (label, value, col, session, hist) = if i == 1 {
+                    ("Down", down_now, theme::ACCENT, session_down, &down_hist)
+                } else {
+                    ("Up", up_now, theme::UPLOAD, session_up, &up_hist)
+                };
+                painter.text(
+                    Pos2::new(x, cy - 26.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    theme::sans_md(11.0),
+                    theme::DIM,
+                );
+                let val = w::mbps(value);
+                let val_font = theme::display(28.0);
+                painter.text(
+                    Pos2::new(x, cy + 2.0),
+                    Align2::LEFT_CENTER,
+                    &val,
+                    val_font.clone(),
+                    col,
+                );
+                let vw = w::measure(painter, &val, &val_font);
+                let unit = "Mbps";
+                let unit_font = theme::sans(10.5);
+                let uw = w::measure(painter, unit, &unit_font);
+                painter.text(
+                    Pos2::new(x + vw + 8.0, cy + 9.0),
+                    Align2::LEFT_CENTER,
+                    unit,
+                    unit_font,
+                    theme::FAINT,
+                );
+                let spark_w = 64.0;
+                if vw + 8.0 + uw + 18.0 + spark_w < cw - 12.0 && hist.len() >= 2 {
+                    let spark = Rect::from_min_size(
+                        Pos2::new(x + cw - spark_w - 4.0, cy - 8.0),
+                        Vec2::new(spark_w, 20.0),
+                    );
+                    w::sparkline(painter, spark, hist, col);
+                }
+                painter.text(
+                    Pos2::new(x, cy + 26.0),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(
+                        painter,
+                        &format!("{} this session", w::human_bytes(session)),
+                        &theme::sans(11.0),
+                        cw - 16.0,
+                    ),
+                    theme::sans(11.0),
+                    theme::DIM,
+                );
+            }
+            _ => {
+                painter.text(
+                    Pos2::new(x, cy - 26.0),
+                    Align2::LEFT_CENTER,
+                    "Verdict",
+                    theme::sans_md(11.0),
+                    theme::DIM,
+                );
+                let cta_font = theme::sans_sb(11.5);
+                let action_w = w::measure(painter, &action, &cta_font);
+                let cta_w = (action_w + 24.0).clamp(96.0, (cw * 0.56).max(96.0));
+                let cta = Rect::from_min_size(
+                    Pos2::new(x + cw - cta_w - 4.0, cy - 12.0),
+                    Vec2::new(cta_w, 28.0),
+                );
+                let verdict_font = theme::display(25.0);
+                let max_verdict_w = (cta.left() - 12.0 - x).max(40.0);
+                painter.text(
+                    Pos2::new(x, cy + 2.0),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(painter, &verdict, &verdict_font, max_verdict_w),
+                    verdict_font,
+                    verdict_col,
+                );
+                painter.text(
+                    Pos2::new(x, cy + 26.0),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(painter, &detail_line, &theme::sans(11.0), cw - 16.0),
+                    theme::sans(11.0),
+                    theme::DIM,
+                );
+                draw_triage_button(
+                    ui,
+                    painter,
+                    cta,
+                    &action,
+                    verdict_col,
+                    top,
+                    state,
+                    snap,
+                    &verdict,
+                    "verdict-cta",
+                );
+            }
+        }
+        x += cw;
+    }
+    let _ = ui;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_vitals_compact_rows(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    snap: &Snapshot,
+    t: &Totals,
+    flagged: usize,
+    down_now: f32,
+    up_now: f32,
+    session_down: u64,
+    session_up: u64,
+    verdict: &str,
+    verdict_col: Color32,
+    detail_line: &str,
+    action: &str,
+    top: Option<&Finding>,
+    state: &mut UiState,
+) {
+    let widths = [0.25, 0.375, 0.375];
+    let mut x = rect.left();
+    let label_y = rect.top() + 11.0;
+    let value_y = rect.top() + 33.0;
+    let sub_y = rect.top() + 53.0;
+    for (i, &cwf) in widths.iter().enumerate() {
+        let cw = rect.width() * cwf;
+        if i > 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(x - 8.0, rect.top() + 10.0),
+                    Pos2::new(x - 8.0, rect.top() + 56.0),
+                ],
+                Stroke::new(1.0, theme::BORDER),
+            );
+        }
+        match i {
+            0 => {
+                painter.text(
+                    Pos2::new(x, label_y),
+                    Align2::LEFT_CENTER,
+                    "Devices",
+                    theme::sans_md(10.5),
+                    theme::DIM,
+                );
+                painter.text(
+                    Pos2::new(x, value_y),
+                    Align2::LEFT_CENTER,
+                    t.devices.to_string(),
+                    theme::display(23.0),
+                    theme::TEXT,
+                );
+                painter.text(
+                    Pos2::new(x, sub_y),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(
+                        painter,
+                        &format!("{} online · {} flagged", t.online, flagged),
+                        &theme::sans(10.5),
+                        cw - 14.0,
+                    ),
+                    theme::sans(10.5),
+                    theme::DIM,
+                );
+            }
+            1 | 2 => {
+                let (label, value, col, session) = if i == 1 {
+                    ("Down", down_now, theme::ACCENT, session_down)
+                } else {
+                    ("Up", up_now, theme::UPLOAD, session_up)
+                };
+                painter.text(
+                    Pos2::new(x, label_y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    theme::sans_md(10.5),
+                    theme::DIM,
+                );
+                let val = w::mbps(value);
+                let val_font = theme::display(23.0);
+                painter.text(
+                    Pos2::new(x, value_y),
+                    Align2::LEFT_CENTER,
+                    &val,
+                    val_font.clone(),
+                    col,
+                );
+                let vw = w::measure(painter, &val, &val_font);
+                painter.text(
+                    Pos2::new(x + vw + 7.0, value_y + 6.0),
+                    Align2::LEFT_CENTER,
+                    "Mbps",
+                    theme::sans(10.0),
+                    theme::FAINT,
+                );
+                painter.text(
+                    Pos2::new(x, sub_y),
+                    Align2::LEFT_CENTER,
+                    w::fit_text(
+                        painter,
+                        &format!("{} session", w::human_bytes(session)),
+                        &theme::sans(10.5),
+                        cw - 14.0,
+                    ),
+                    theme::sans(10.5),
+                    theme::DIM,
+                );
+            }
+            _ => {}
+        }
+        x += cw;
+    }
+
+    // Verdict row spans the strip beneath the three readings.
+    let vy = rect.top() + 82.0;
+    painter.line_segment(
+        [
+            Pos2::new(rect.left(), rect.top() + 64.0),
+            Pos2::new(rect.right(), rect.top() + 64.0),
+        ],
+        Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
+    );
+    let vfont = theme::display(19.0);
+    painter.text(
+        Pos2::new(rect.left(), vy),
+        Align2::LEFT_CENTER,
+        verdict,
+        vfont.clone(),
+        verdict_col,
+    );
+    let vw = w::measure(painter, verdict, &vfont);
+    let cta_font = theme::sans_sb(11.0);
+    let cta_w = (w::measure(painter, action, &cta_font) + 22.0).clamp(88.0, 156.0);
+    let cta = Rect::from_min_size(
+        Pos2::new(rect.right() - cta_w, vy - 13.0),
+        Vec2::new(cta_w, 26.0),
+    );
+    let detail_x = rect.left() + vw + 12.0;
+    let detail_max = (cta.left() - 10.0 - detail_x).max(0.0);
+    if detail_max > 40.0 {
+        painter.text(
+            Pos2::new(detail_x, vy + 1.0),
+            Align2::LEFT_CENTER,
+            w::fit_text(painter, detail_line, &theme::sans(11.0), detail_max),
+            theme::sans(11.0),
+            theme::DIM,
+        );
+    }
+    draw_triage_button(
+        ui,
+        painter,
+        cta,
+        action,
+        verdict_col,
+        top,
+        state,
+        snap,
+        verdict,
+        "verdict-cta-compact",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_triage_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    verdict_col: Color32,
+    top: Option<&Finding>,
+    state: &mut UiState,
+    snap: &Snapshot,
+    verdict: &str,
+    id: &str,
+) {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let hov = resp.hovered();
+    let fill = theme::alpha(verdict_col, if hov { 46 } else { 22 });
+    let border = theme::alpha(verdict_col, if hov { 220 } else { 150 });
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let font = if rect.height() < 27.0 {
+        theme::sans_sb(11.0)
+    } else {
+        theme::sans_sb(11.5)
+    };
+    let fitted = w::fit_text(painter, label, &font, rect.width() - 18.0);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        fitted,
+        font,
+        theme::TEXT,
+    );
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let _ = resp.clone().on_hover_text(format!("{label} — open the top priority"));
+    if resp.clicked() {
+        match top {
+            Some(f) => state.open_finding(f.id.clone(), false),
+            None => dispatch_first_action(state, snap, verdict),
+        }
+    }
+}
+
 fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) -> Rect {
     painter.text(
         Pos2::new(rect.left(), rect.top()),
         Align2::LEFT_TOP,
         title,
-        theme::sans_sb(14.0),
+        theme::sans_sb(13.5),
         theme::TEXT,
     );
     if !meta.is_empty() {
-        let font = theme::sans(11.0);
-        let fitted = w::fit_text(painter, meta, &font, (rect.width() - 150.0).max(60.0));
+        let font = theme::sans(10.5);
+        let fitted = w::fit_text(painter, meta, &font, (rect.width() - 138.0).max(40.0));
         let mw = w::measure(painter, &fitted, &font);
         painter.text(
             Pos2::new(rect.right() - mw, rect.top() + 2.0),
@@ -419,7 +722,7 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
             theme::FAINT,
         );
     }
-    let line_y = rect.top() + 27.0;
+    let line_y = rect.top() + 26.0;
     painter.line_segment(
         [
             Pos2::new(rect.left(), line_y),
@@ -428,7 +731,7 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
         Stroke::new(1.0, theme::BORDER),
     );
     Rect::from_min_max(
-        Pos2::new(rect.left(), line_y + 9.0),
+        Pos2::new(rect.left(), line_y + 10.0),
         Pos2::new(rect.right(), rect.bottom()),
     )
 }
@@ -449,22 +752,22 @@ fn draw_traffic_section(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     lx += w::legend_item(
         painter,
         Pos2::new(lx, ly),
-        theme::CYAN,
+        theme::ACCENT,
         &format!("Down {} Mbps", w::mbps(down_now)),
         theme::sans_md(11.0),
-        theme::CYAN,
+        theme::ACCENT,
     ) + 18.0;
     w::legend_item(
         painter,
         Pos2::new(lx, ly),
-        theme::MAGENTA,
+        theme::UPLOAD,
         &format!("Up {} Mbps", w::mbps(up_now)),
         theme::sans_md(11.0),
-        theme::MAGENTA,
+        theme::UPLOAD,
     );
 
     let chart_area =
-        Rect::from_min_max(Pos2::new(content.left(), content.top() + 20.0), content.max);
+        Rect::from_min_max(Pos2::new(content.left(), content.top() + 22.0), content.max);
     let down: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
     let up: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
     let down_series = vec![down];
@@ -488,7 +791,7 @@ fn draw_devices_section(
     snap: &Snapshot,
     state: &mut UiState,
 ) {
-    if rect.height() < 80.0 || rect.width() < 200.0 {
+    if rect.height() < 76.0 || rect.width() < 200.0 {
         return;
     }
     let mut devices: Vec<&Device> = snap.devices.iter().collect();
@@ -510,7 +813,7 @@ fn draw_devices_section(
         "Devices",
         &format!("{} known · by current rate", devices.len()),
     );
-    if content.height() < 30.0 {
+    if content.height() < 28.0 {
         return;
     }
     if devices.is_empty() {
@@ -523,61 +826,62 @@ fn draw_devices_section(
         );
         return;
     }
-    let max_rows = ((content.height() / 30.0).floor() as usize).clamp(1, 12);
+
+    let reserve_more = if devices.len() > ((content.height() / 30.0).floor() as usize).max(1) {
+        16.0
+    } else {
+        4.0
+    };
+    let usable_h = (content.height() - reserve_more).max(20.0);
+    let max_rows = ((usable_h / 27.0).floor() as usize).clamp(1, 14);
     let n = devices.len().min(max_rows);
-    let row_h = (content.height() / n as f32).clamp(28.0, 44.0);
-    let list_bottom = content.bottom() - 16.0;
+    let row_h = (usable_h / n as f32).clamp(27.0, 42.0);
     let mut shown = 0usize;
     for (idx, d) in devices.iter().take(n).enumerate() {
         let row = Rect::from_min_size(
             Pos2::new(content.left(), content.top() + idx as f32 * row_h),
             Vec2::new(content.width(), row_h),
         );
-        if row.bottom() > list_bottom + 1.0 {
-            shown = idx;
+        if row.bottom() > content.bottom() + 1.0 {
             break;
         }
         let resp = ui.interact(row, ui.scope_id().with(("ov-dev", idx)), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(
-                row,
-                egui::CornerRadius::ZERO,
-                theme::alpha(theme::DEEP, 160),
-            );
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::DEEP, 170));
         }
         let cy = row.center().y;
         let rcol = theme::risk_color(d.risk_level);
-        status_dot(painter, Pos2::new(row.left() + 4.0, cy), rcol, false);
         let risk_w = 78.0;
-        let up_w = 62.0;
+        let up_w = 60.0;
         let down_w = 58.0;
-        let spark_w = if row.width() > 560.0 { 76.0 } else { 0.0 };
-        let fixed = risk_w + up_w + down_w + spark_w + 34.0;
+        let spark_w = if row.width() > 540.0 { 64.0 } else { 0.0 };
+        let fixed = risk_w + up_w + down_w + spark_w + 26.0;
         let name_w = (row.width() - fixed).max(60.0);
         let name = state.device_label(d);
         let name_font = theme::sans_sb(12.0);
-        let fitted = w::fit_text(painter, &name, &name_font, name_w * 0.78);
+        let ip_txt = d.ip.to_string();
+        let ip_font = theme::data(10.0);
+        let ip_w = w::measure(painter, &ip_txt, &ip_font);
+        let fitted = w::fit_text(
+            painter,
+            &name,
+            &name_font,
+            (name_w - ip_w - 12.0).max(40.0),
+        );
         let nw = w::measure(painter, &fitted, &name_font);
         painter.text(
-            Pos2::new(row.left() + 14.0, cy),
+            Pos2::new(row.left() + 2.0, cy),
             Align2::LEFT_CENTER,
             fitted,
             name_font,
             theme::TEXT,
         );
-        let ip_txt = d.ip.to_string();
-        let ip_font = theme::sans(11.0);
-        let ip_x = row.left() + 14.0 + nw + 8.0;
-        if ip_x + 80.0 < row.left() + 14.0 + name_w {
+        let ip_x = row.left() + 2.0 + nw + 9.0;
+        if ip_x + ip_w < row.left() + 2.0 + name_w {
             painter.text(
                 Pos2::new(ip_x, cy + 0.5),
                 Align2::LEFT_CENTER,
-                w::fit_text(
-                    painter,
-                    &ip_txt,
-                    &ip_font,
-                    row.left() + 14.0 + name_w - ip_x,
-                ),
+                ip_txt,
                 ip_font,
                 theme::FAINT,
             );
@@ -586,7 +890,7 @@ fn draw_devices_section(
         let down_right = up_right - up_w;
         if spark_w > 0.0 {
             let spark_rect = Rect::from_min_size(
-                Pos2::new(down_right - down_w - spark_w - 8.0, cy - 9.0),
+                Pos2::new(down_right - down_w - spark_w - 6.0, cy - 9.0),
                 Vec2::new(spark_w, 18.0),
             );
             let data: Vec<f32> = d
@@ -595,27 +899,27 @@ fn draw_devices_section(
                 .zip(d.bandwidth_up.iter())
                 .map(|(a, b)| a + b)
                 .collect();
-            w::sparkline(painter, spark_rect, &data, theme::CYAN);
+            w::sparkline(painter, spark_rect, &data, theme::ACCENT);
         }
         painter.text(
             Pos2::new(down_right, cy),
             Align2::RIGHT_CENTER,
             format!("↓ {}", w::mbps(d.down_mbps)),
             theme::sans_md(11.0),
-            theme::CYAN,
+            theme::ACCENT,
         );
         painter.text(
             Pos2::new(up_right, cy),
             Align2::RIGHT_CENTER,
             format!("↑ {}", w::mbps(d.up_mbps)),
             theme::sans_md(11.0),
-            theme::MAGENTA,
+            theme::UPLOAD,
         );
         painter.text(
             Pos2::new(row.right(), cy),
             Align2::RIGHT_CENTER,
             d.risk_level.label(),
-            theme::sans_md(10.5),
+            theme::sans_md(10.0),
             rcol,
         );
         if idx + 1 < n {
@@ -638,27 +942,16 @@ fn draw_devices_section(
     let more = devices.len().saturating_sub(shown);
     if more > 0 {
         painter.text(
-            Pos2::new(content.right() - 8.0, content.bottom() - 6.0),
+            Pos2::new(content.right() - 2.0, content.bottom() - 2.0),
             Align2::RIGHT_BOTTOM,
-            format!("+{more} more"),
+            format!("+{more} more in Devices"),
             theme::sans(10.5),
             theme::FAINT,
         );
     }
 }
 
-fn draw_findings_section(
-    ui: &mut Ui,
-    painter: &egui::Painter,
-    rect: Rect,
-    snap: &Snapshot,
-    state: &mut UiState,
-) {
-    let muted_total = snap
-        .findings
-        .iter()
-        .filter(|f| state.finding_muted(&f.id))
-        .count();
+fn ranked_findings<'a>(snap: &'a Snapshot, state: &UiState) -> Vec<&'a Finding> {
     let mut findings: Vec<&Finding> = snap
         .findings
         .iter()
@@ -671,34 +964,84 @@ fn draw_findings_section(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let avail = (rect.height() - 27.0).max(0.0);
-    let capacity = ((avail / 64.0).floor() as usize).clamp(1, 5);
-    let planned = findings.len().min(capacity);
-    let mut meta_parts = vec![if planned < findings.len() {
-        format!("{planned} of {} active", findings.len())
-    } else {
-        format!("{} active", findings.len())
-    }];
+    findings
+}
+
+fn matching_recommendation<'a>(
+    snap: &'a Snapshot,
+    f: &Finding,
+) -> Option<&'a Recommendation> {
+    let ip = f.device_ip?;
+    snap.recommendations
+        .iter()
+        .filter(|r| r.device_ip == Some(ip))
+        .min_by_key(|r| r.priority)
+}
+
+fn draw_attention_panel(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    side: Rect,
+    snap: &Snapshot,
+    state: &mut UiState,
+    compact: bool,
+) {
+    painter.rect_filled(side, CornerRadius::same(4), theme::PANEL);
+    painter.rect_stroke(
+        side,
+        CornerRadius::same(4),
+        Stroke::new(1.0, theme::BORDER),
+        StrokeKind::Inside,
+    );
+    let inner = side.shrink2(Vec2::new(16.0, 12.0));
+    if inner.width() < 100.0 || inner.height() < 90.0 {
+        return;
+    }
+
+    let findings = ranked_findings(snap, state);
+    let muted_total = snap
+        .findings
+        .iter()
+        .filter(|f| state.finding_muted(&f.id))
+        .count();
+    let mut meta_parts = Vec::new();
+    meta_parts.push(format!("{} active", findings.len()));
     if muted_total > 0 {
         meta_parts.push(format!("{muted_total} muted"));
     }
-    let attention_meta = meta_parts.join(" · ");
-    let content = section_header(painter, rect, "Needs attention", &attention_meta);
-    if content.height() < 25.0 {
+    let meta = meta_parts.join(" · ");
+    let content = section_header(painter, inner, "Needs attention", &meta);
+    if content.height() < 30.0 {
         return;
     }
+
+    let footer_h = if compact { 26.0 } else { 30.0 };
+    let footer_rect = Rect::from_min_size(
+        Pos2::new(inner.left(), inner.bottom() - footer_h),
+        Vec2::new(inner.width(), footer_h),
+    );
+    let footer_label = if findings.is_empty() {
+        "Open devices".to_owned()
+    } else if compact {
+        format!("All {} findings in Threats", findings.len())
+    } else {
+        format!("Open all {} findings in Threats", findings.len())
+    };
+
     if findings.is_empty() {
-        let c = content.center();
-        status_dot(painter, Pos2::new(c.x, c.y - 16.0), theme::LIME, false);
+        let c = Rect::from_min_max(
+            Pos2::new(content.left(), content.top()),
+            Pos2::new(content.right(), footer_rect.top() - 8.0),
+        );
         painter.text(
-            Pos2::new(c.x, c.y + 2.0),
+            Pos2::new(c.center().x, c.center().y - 12.0),
             Align2::CENTER_CENTER,
             "No active findings",
             theme::sans_sb(12.5),
             theme::TEXT,
         );
         let empty_line = if muted_total > 0 && !snap.findings.is_empty() {
-            format!("{muted_total} finding(s) muted — review or unmute them in Threats.")
+            format!("{muted_total} finding(s) muted — review them in Threats.")
         } else if snap.resolved_findings.is_empty() {
             "Devices look normal. Scan again to refresh discovery.".to_owned()
         } else {
@@ -707,235 +1050,391 @@ fn draw_findings_section(
                 snap.resolved_findings.len()
             )
         };
-        painter.text(
-            Pos2::new(c.x, c.y + 20.0),
-            Align2::CENTER_CENTER,
-            w::fit_text(
-                painter,
-                &empty_line,
-                &theme::sans(11.0),
-                content.width() - 10.0,
-            ),
-            theme::sans(11.0),
-            theme::FAINT,
-        );
-        return;
-    }
-    if content.height() < 56.0 {
-        return;
-    }
-    let n = findings.len().min(capacity).min(
-        ((content.height() / 56.0).floor() as usize).max(1),
-    );
-    let row_h = (content.height() / n as f32).clamp(56.0, 84.0);
-    for (idx, f) in findings.iter().take(n).enumerate() {
-        let row = Rect::from_min_size(
-            Pos2::new(content.left(), content.top() + idx as f32 * row_h),
-            Vec2::new(content.width(), row_h),
-        );
-        if row.bottom() > content.bottom() + 1.0 {
-            break;
-        }
-        let resp = ui.interact(row, ui.scope_id().with(("ov-finding", idx)), Sense::click());
-        if resp.hovered() {
-            painter.rect_filled(
-                row,
-                egui::CornerRadius::ZERO,
-                theme::alpha(theme::DEEP, 170),
-            );
-        }
-        let sev_col = theme::severity_color(f.severity);
-        let age_txt = w::age_from(f.last_seen, snap.now);
-        let age_font = theme::sans_md(10.5);
-        let aw = w::measure(painter, &age_txt, &age_font);
-        painter.text(
-            Pos2::new(row.right() - 4.0, row.top() + 12.0),
-            Align2::RIGHT_CENTER,
-            &age_txt,
-            age_font,
-            theme::DIM,
-        );
-        let sev_txt = f.severity.label();
-        let sev_font = theme::sans_md(10.5);
-        let sw = w::measure(painter, sev_txt, &sev_font);
-        painter.text(
-            Pos2::new(row.left() + 2.0, row.top() + 12.0),
-            Align2::LEFT_CENTER,
-            sev_txt,
-            sev_font,
-            sev_col,
-        );
-        let tail_x = row.left() + 2.0 + sw + 10.0;
-        let tail_max = (row.right() - 4.0 - aw - 8.0 - tail_x).max(20.0);
-        let title_lines = w::wrap_two_lines(painter, &f.title, &theme::sans_sb(12.0), tail_max);
-        let title_lines: Vec<String> = title_lines.into_iter().take(2).collect();
-        for (li, line) in title_lines.iter().enumerate() {
+        let lines = w::wrap_two_lines(painter, &empty_line, &theme::sans(11.0), c.width() - 8.0);
+        for (i, line) in lines.iter().enumerate() {
             painter.text(
-                Pos2::new(tail_x, row.top() + 12.0 + li as f32 * 14.0),
-                Align2::LEFT_CENTER,
+                Pos2::new(c.center().x, c.center().y + 10.0 + i as f32 * 15.0),
+                Align2::CENTER_CENTER,
                 line,
-                theme::sans_sb(12.0),
-                theme::TEXT,
+                theme::sans(11.0),
+                theme::FAINT,
             );
         }
-        let detail_top = row.top() + 41.0;
-        let dev_name = f
-            .device_ip
-            .and_then(|ip| snap.devices.iter().find(|d| d.ip == ip))
-            .map(|d| state.device_label(d))
-            .unwrap_or_else(|| f.device_name.clone());
-        let detail = if dev_name.is_empty() || f.detail.starts_with(&dev_name) {
-            f.detail.clone()
+        draw_panel_footer(ui, painter, footer_rect, &footer_label, true, state, snap, "ov-footer");
+        return;
+    }
+
+    if compact {
+        let card = Rect::from_min_max(
+            content.min,
+            Pos2::new(content.right(), (footer_rect.top() - 8.0).max(content.top() + 40.0)),
+        );
+        draw_priority_card(ui, painter, card, snap, state, findings[0], true);
+        draw_panel_footer(ui, painter, footer_rect, &footer_label, false, state, snap, "ov-footer");
+        return;
+    }
+
+    let avail_bottom = footer_rect.top() - 10.0;
+    let avail_h = (avail_bottom - content.top()).max(0.0);
+    let priority_h = (avail_h * 0.32).clamp(130.0, 176.0);
+    let card = Rect::from_min_size(content.min, Vec2::new(content.width(), priority_h));
+    draw_priority_card(ui, painter, card, snap, state, findings[0], false);
+
+    let rest_top = card.bottom() + 8.0;
+    let rest_h = (avail_bottom - rest_top).max(0.0);
+    let remaining = &findings[1..];
+    let max_rows = ((rest_h / 72.0).floor() as usize).min(4);
+    let n = remaining.len().min(max_rows);
+    if n > 0 {
+        let row_h = (rest_h / n as f32).min(98.0);
+        for (idx, f) in remaining.iter().take(n).enumerate() {
+            let row = Rect::from_min_size(
+                Pos2::new(content.left(), rest_top + idx as f32 * row_h),
+                Vec2::new(content.width(), row_h),
+            );
+            draw_compact_finding_row(
+                ui,
+                painter,
+                row,
+                snap,
+                state,
+                f,
+                idx,
+                idx + 1 == n,
+            );
+        }
+    }
+    draw_panel_footer(ui, painter, footer_rect, &footer_label, false, state, snap, "ov-footer");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_panel_footer(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    devices: bool,
+    state: &mut UiState,
+    snap: &Snapshot,
+    id: &str,
+) {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let hov = resp.hovered();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(4),
+        if hov {
+            theme::RAISED
         } else {
-            format!("{} · {}", dev_name, f.detail)
-        };
-        let detail_line = w::fit_text(painter, &detail, &theme::sans(11.0), row.width() - 8.0);
-        painter.text(
-            Pos2::new(row.left() + 2.0, detail_top),
-            Align2::LEFT_CENTER,
-            detail_line,
-            theme::sans(11.0),
-            theme::DIM,
-        );
-        if idx + 1 < n {
-            painter.line_segment(
-                [
-                    Pos2::new(row.left(), row.bottom()),
-                    Pos2::new(row.right(), row.bottom()),
-                ],
-                Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
-            );
+            theme::PANEL2
+        },
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(
+            1.0,
+            if hov {
+                theme::alpha(theme::ACCENT, 170)
+            } else {
+                theme::BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        w::fit_text(
+            painter,
+            label,
+            &theme::sans_md(11.0),
+            rect.width() - 22.0,
+        ),
+        theme::sans_md(11.0),
+        if hov { theme::ACCENT } else { theme::DIM },
+    );
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        if devices {
+            state.view = View::Devices;
+            state.device_search.clear();
+            state.device_filter = None;
+        } else {
+            state.view = View::Threats;
+            state.threat_search.clear();
+            state.threat_severity = None;
+            state.show_muted_findings = false;
         }
-        painter.text(
-            Pos2::new(row.right() - 10.0, row.top() + 30.0),
-            Align2::RIGHT_CENTER,
-            "›",
-            theme::sans_sb(12.0),
-            theme::TEXT,
-        );
-        let _ = resp.clone().on_hover_text(format!("Open “{}” in Threats", f.title));
-        if resp.clicked() {
-            state.open_finding(f.id.clone(), false);
-        }
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        let _ = snap;
     }
 }
 
-fn draw_actions_section(
+fn draw_priority_card(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
     snap: &Snapshot,
     state: &mut UiState,
+    f: &Finding,
+    compact: bool,
 ) {
-    if rect.height() < 60.0 {
-        return;
-    }
-    let action_cap = (((rect.height() - 36.0) / 30.0).floor() as usize).clamp(1, 4);
-    let action_planned = snap.recommendations.len().min(action_cap);
-    let content = section_header(
-        painter,
-        rect,
-        "Next steps",
-        &format!("{} actions", action_planned),
+    let resp = ui.interact(rect, ui.scope_id().with("ov-priority"), Sense::click());
+    let hov = resp.hovered();
+    let sev = theme::severity_color(f.severity);
+    painter.rect_filled(rect, CornerRadius::same(4), theme::PANEL2);
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rect.left() + 1.0, rect.top() + 2.0),
+            Vec2::new(2.5, rect.height() - 4.0),
+        ),
+        CornerRadius::same(1),
+        sev,
     );
-    if content.height() < 24.0 {
-        return;
-    }
-    if snap.recommendations.is_empty() {
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(
+            1.0,
+            if hov {
+                theme::alpha(sev, 180)
+            } else {
+                theme::BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + 14.0, rect.top() + 11.0),
+        Pos2::new(rect.right() - 12.0, rect.bottom() - 10.0),
+    );
+    let age_txt = w::age_from(f.last_seen, snap.now);
+    let age_font = theme::sans(10.5);
+    let aw = w::measure(painter, &age_txt, &age_font);
+    painter.text(
+        Pos2::new(inner.right(), inner.top() + 6.0),
+        Align2::RIGHT_CENTER,
+        &age_txt,
+        age_font,
+        theme::DIM,
+    );
+    let sev_font = theme::sans_md(10.5);
+    painter.text(
+        Pos2::new(inner.left(), inner.top() + 6.0),
+        Align2::LEFT_CENTER,
+        f.severity.label(),
+        sev_font.clone(),
+        sev,
+    );
+    let sw = w::measure(painter, f.severity.label(), &sev_font);
+    let cat = f.category.replace('-', " ");
+    if inner.width() > sw + aw + 80.0 && !cat.is_empty() {
         painter.text(
-            Pos2::new(content.left(), content.top() + 10.0),
-            Align2::LEFT_TOP,
-            "Nothing to do right now.",
-            theme::sans(11.5),
+            Pos2::new(inner.left() + sw + 8.0, inner.top() + 6.5),
+            Align2::LEFT_CENTER,
+            w::fit_text(painter, &cat, &theme::sans(10.5), inner.width() - sw - aw - 20.0),
+            theme::sans(10.5),
             theme::FAINT,
         );
-        return;
     }
-    let n = snap.recommendations.len().min(4).min(
-        ((content.height() / 30.0).floor() as usize).max(1),
-    );
-    let row_h = (content.height() / n as f32).clamp(30.0, 62.0);
-    for (idx, rec) in snap.recommendations.iter().take(n).enumerate() {
-        let row = Rect::from_min_size(
-            Pos2::new(content.left(), content.top() + idx as f32 * row_h),
-            Vec2::new(content.width(), row_h),
-        );
-        if row.bottom() > content.bottom() + 1.0 {
+
+    let mut y = inner.top() + 18.0;
+    let title_font = if compact {
+        theme::sans_sb(12.5)
+    } else {
+        theme::sans_sb(13.2)
+    };
+    let title_lines = w::wrap_two_lines(painter, &f.title, &title_font, inner.width());
+    for (i, line) in title_lines.iter().take(2).enumerate() {
+        if y + 15.0 > inner.bottom() {
             break;
         }
-        let clickable = rec.device_ip.is_some();
-        let resp = ui.interact(row, ui.scope_id().with(("ov-rec", idx)), Sense::click());
-        if clickable && resp.hovered() {
-            painter.rect_filled(
-                row,
-                egui::CornerRadius::ZERO,
-                theme::alpha(theme::DEEP, 170),
-            );
-        }
-        let sev_col = theme::severity_color(rec.severity);
-        let kind = capitalize(&rec.kind.replace('-', " "));
-        let kind_font = theme::sans_md(10.5);
-        let kw = w::measure(painter, &kind, &kind_font);
         painter.text(
-            Pos2::new(row.left() + 2.0, row.top() + 14.0),
+            Pos2::new(inner.left(), y + 7.0),
             Align2::LEFT_CENTER,
-            &kind,
-            kind_font,
-            sev_col,
-        );
-        let title_x = row.left() + 2.0 + kw + 10.0;
-        let title_max = (row.right() - 4.0 - title_x).max(30.0);
-        painter.text(
-            Pos2::new(title_x, row.top() + 14.0),
-            Align2::LEFT_CENTER,
-            w::fit_text(painter, &rec.title, &theme::sans_sb(11.5), title_max),
-            theme::sans_sb(11.5),
+            line,
+            title_font.clone(),
             theme::TEXT,
         );
-        if row_h >= 42.0 {
-            let lines =
-                w::wrap_two_lines(painter, &rec.body, &theme::sans(11.0), row.width() - 8.0);
-            let max_lines = if row_h >= 56.0 { 2 } else { 1 };
-            for (li, line) in lines.iter().take(max_lines).enumerate() {
+        y += 17.0;
+        let _ = i;
+    }
+    y += 2.0;
+
+    let detail = finding_evidence(snap, state, f);
+    let ev_font = theme::sans(11.0);
+    let ev_lines = w::wrap_lines(painter, &detail, &ev_font, inner.width(), if compact { 3 } else { 2 });
+    for line in ev_lines.iter() {
+        if y + 14.0 > inner.bottom() - 4.0 {
+            break;
+        }
+        painter.text(
+            Pos2::new(inner.left(), y + 7.0),
+            Align2::LEFT_CENTER,
+            line,
+            ev_font.clone(),
+            theme::DIM,
+        );
+        y += 15.0;
+    }
+    y += 6.0;
+
+    if !compact {
+        if let Some(rec) = matching_recommendation(snap, f) {
+            if y + 16.0 <= inner.bottom() {
                 painter.text(
-                    Pos2::new(row.left() + 2.0, row.top() + 31.0 + li as f32 * 15.0),
+                    Pos2::new(inner.left(), y + 6.0),
                     Align2::LEFT_CENTER,
-                    line,
-                    theme::sans(11.0),
-                    theme::DIM,
+                    "Do next",
+                    theme::sans_md(10.0),
+                    theme::ACCENT,
                 );
-            }
-        }
-        if idx + 1 < n {
-            painter.line_segment(
-                [
-                    Pos2::new(row.left(), row.bottom()),
-                    Pos2::new(row.right(), row.bottom()),
-                ],
-                Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
-            );
-        }
-        if clickable {
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                if let Some(ip) = rec.device_ip {
-                    state.inspect(ip);
+                y += 14.0;
+                let rec_font = theme::sans(11.2);
+                let rec_lines = w::wrap_two_lines(painter, &rec.body, &rec_font, inner.width());
+                for line in rec_lines.iter().take(2) {
+                    if y + 14.0 > inner.bottom() - 2.0 {
+                        break;
+                    }
+                    painter.text(
+                        Pos2::new(inner.left(), y + 7.0),
+                        Align2::LEFT_CENTER,
+                        line,
+                        rec_font.clone(),
+                        theme::TEXT,
+                    );
+                    y += 15.0;
                 }
             }
         }
     }
+
+    if y + 12.0 <= inner.bottom() + 2.0 {
+        painter.text(
+            Pos2::new(inner.right(), inner.bottom() - 3.0),
+            Align2::RIGHT_CENTER,
+            "Open finding",
+            theme::sans_md(10.5),
+            if hov { theme::ACCENT } else { theme::FAINT },
+        );
+    }
+    let _ = resp
+        .clone()
+        .on_hover_text(format!("Open “{}” in Threats", f.title));
+    if resp.clicked() {
+        state.open_finding(f.id.clone(), false);
+    }
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 }
 
-fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
+#[allow(clippy::too_many_arguments)]
+fn draw_compact_finding_row(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    row: Rect,
+    snap: &Snapshot,
+    state: &mut UiState,
+    f: &Finding,
+    idx: usize,
+    last: bool,
+) {
+    let resp = ui.interact(row, ui.scope_id().with(("ov-finding", idx)), Sense::click());
+    let hov = resp.hovered();
+    if hov {
+        painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::DEEP, 170));
+    }
+    let sev_col = theme::severity_color(f.severity);
+    let age_txt = w::age_from(f.last_seen, snap.now);
+    let age_font = theme::sans(10.5);
+    let aw = w::measure(painter, &age_txt, &age_font);
+    painter.text(
+        Pos2::new(row.right() - 2.0, row.top() + 12.0),
+        Align2::RIGHT_CENTER,
+        &age_txt,
+        age_font,
+        theme::DIM,
+    );
+    let sev_font = theme::sans_md(10.5);
+    painter.text(
+        Pos2::new(row.left() + 2.0, row.top() + 12.0),
+        Align2::LEFT_CENTER,
+        f.severity.label(),
+        sev_font.clone(),
+        sev_col,
+    );
+    let sw = w::measure(painter, f.severity.label(), &sev_font);
+    let cat = f.category.replace('-', " ");
+    if !cat.is_empty() && row.width() > sw + aw + 76.0 {
+        painter.text(
+            Pos2::new(row.left() + sw + 8.0, row.top() + 12.5),
+            Align2::LEFT_CENTER,
+            w::fit_text(
+                painter,
+                &cat,
+                &theme::sans(10.5),
+                row.width() - sw - aw - 20.0,
+            ),
+            theme::sans(10.5),
+            theme::FAINT,
+        );
+    }
+
+    let mut y = row.top() + 25.0;
+    let title_font = theme::sans_sb(12.2);
+    let title_lines = w::wrap_two_lines(painter, &f.title, &title_font, row.width() - 4.0);
+    for line in title_lines.iter().take(2) {
+        if y + 14.0 > row.bottom() - 3.0 {
+            break;
+        }
+        painter.text(
+            Pos2::new(row.left() + 2.0, y + 7.0),
+            Align2::LEFT_CENTER,
+            line,
+            title_font.clone(),
+            theme::TEXT,
+        );
+        y += 16.0;
+    }
+    y += 2.0;
+    let detail = finding_evidence(snap, state, f);
+    let ev_font = theme::sans(10.8);
+    let ev_lines = w::wrap_two_lines(painter, &detail, &ev_font, row.width() - 4.0);
+    for line in ev_lines.iter().take(2) {
+        if y + 14.0 > row.bottom() - 5.0 {
+            break;
+        }
+        painter.text(
+            Pos2::new(row.left() + 2.0, y + 7.0),
+            Align2::LEFT_CENTER,
+            line,
+            ev_font.clone(),
+            theme::DIM,
+        );
+        y += 15.0;
+    }
+
+    if !last {
+        painter.line_segment(
+            [
+                Pos2::new(row.left(), row.bottom()),
+                Pos2::new(row.right(), row.bottom()),
+            ],
+            Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
+        );
+    }
+    let _ = resp
+        .clone()
+        .on_hover_text(format!("Open “{}” in Threats", f.title));
+    if resp.clicked() {
+        state.open_finding(f.id.clone(), false);
+    }
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 }
 

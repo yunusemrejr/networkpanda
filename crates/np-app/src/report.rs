@@ -238,20 +238,21 @@ pub fn report_html(snap: &Snapshot, profile: &Profile) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>networkpanda incident report</title>
 <style>
-:root{--bg:#120d14;--panel:#19121c;--panel2:#1e1521;--border:#3a2a3e;--text:#f2ebe6;--dim:#c4b3bd;--faint:#9a8492;--lime:#d3f36a;--copper:#ff8e63;--ok:#a6dc7a;--watch:#8cb8e8;--amber:#f2c14e;--high:#ff7a5c;--red:#ff5c7a;--violet:#b49bf2}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Archivo",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif /* offline report: Archivo not bundled, system fallback */}
+:root{--bg:#090d0c;--panel:#0f1513;--panel2:#141d1a;--border:#273830;--text:#eef4ee;--dim:#bccbc2;--faint:#8ea398;--lime:#c8ff4d;--copper:#ff7b59;--ok:#7ee787;--watch:#69b7ff;--amber:#ffc857;--high:#ff9a55;--red:#ff4d6d;--violet:#b79cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Archivo",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif /* offline report: fonts are not bundled, system fallback */}
 .wrap{max-width:1100px;margin:0 auto;padding:36px 28px 64px}
 header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;border-bottom:1px solid var(--border);padding-bottom:20px;margin-bottom:24px}
-h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px}h2{font-size:16px;margin:32px 0 12px;letter-spacing:.01em}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:18px}.brand svg{display:block;flex:none}.brand-name{font-family:"Sora","Archivo",system-ui,sans-serif;font-weight:600;font-size:18px;letter-spacing:-.02em;line-height:1.1}.brand .report-meta{margin:3px 0 0}
+h1{font-family:"Sora","Archivo",system-ui,sans-serif;font-size:30px;letter-spacing:-.025em;margin:0 0 6px}h2{font-size:15px;margin:32px 0 12px;letter-spacing:.01em}
 h3{font-size:14px;margin:0 0 6px}.muted{color:var(--dim)}.faint{color:var(--faint)}.mono{font-variant-numeric:tabular-nums}
-.report-meta{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.12em;margin-bottom:6px}
-.verdict{font-size:26px;font-weight:700;letter-spacing:-.02em}.verdict.critical{color:var(--red)}.verdict.warn{color:var(--amber)}.verdict.watch{color:var(--lime)}.verdict.ok{color:var(--ok)}
+.report-meta{color:var(--faint);font-size:10.5px;text-transform:uppercase;letter-spacing:.12em;margin-bottom:6px}
+.verdict{font-family:"Sora","Archivo",system-ui,sans-serif;font-size:26px;font-weight:700;letter-spacing:-.02em}.verdict.critical{color:var(--red)}.verdict.warn{color:var(--amber)}.verdict.watch{color:var(--lime)}.verdict.ok{color:var(--ok)}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 8px}
 .card{background:var(--panel);border:1px solid var(--border);padding:14px 16px}.card .k{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.08em}.card .v{font-size:24px;font-weight:700;margin-top:4px}.card .s{font-size:12px;color:var(--dim);margin-top:4px}
-.finding{background:var(--panel);border:1px solid var(--border);padding:14px 16px;margin:0 0 10px}.finding.crit{border-color:var(--red)}.finding.high{border-color:var(--high)}.finding.med{border-color:var(--amber)}.finding.low{border-color:#6fc7b8}.finding.info{border-color:var(--watch)}
+.finding{background:var(--panel);border:1px solid var(--border);border-left:2px solid var(--border);padding:14px 16px;margin:0 0 10px}.finding.crit{border-left-color:var(--red)}.finding.high{border-left-color:var(--high)}.finding.med{border-left-color:var(--amber)}.finding.low{border-left-color:var(--ok)}.finding.info{border-left-color:var(--watch)}
 .badge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border:1px solid var(--border);margin-right:8px}
-.badge.crit{color:var(--red);border-color:rgba(255,92,122,.5)}.badge.high{color:var(--high);border-color:rgba(255,122,92,.5)}.badge.med{color:var(--amber);border-color:rgba(242,193,78,.5)}.badge.low{color:#6fc7b8;border-color:rgba(111,199,184,.5)}.badge.info{color:var(--watch);border-color:rgba(140,184,232,.5)}
-.label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);padding:8px 12px;margin-top:4px}
+.badge.crit{color:var(--red);border-color:rgba(255,77,109,.5)}.badge.high{color:var(--high);border-color:rgba(255,154,85,.5)}.badge.med{color:var(--amber);border-color:rgba(255,200,87,.5)}.badge.low{color:var(--ok);border-color:rgba(126,231,135,.5)}.badge.info{color:var(--watch);border-color:rgba(105,183,255,.5)}
+.label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);border-left:2px solid var(--lime);padding:8px 12px;margin-top:4px}
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);font-size:12.5px}
 th{text-align:left;color:var(--faint);font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;padding:9px 10px;border-bottom:1px solid var(--border);background:var(--panel2)}
 td{padding:8px 10px;border-bottom:1px solid rgba(58,42,62,.65);vertical-align:top}tr:last-child td{border-bottom:none}
@@ -262,9 +263,24 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
 </style></head><body><div class="wrap">
 "#,
     );
-    out.push_str(
-        "<header><div><div class=\"report-meta\">networkpanda · local network intelligence</div>",
-    );
+    out.push_str(concat!(
+        "<header><div>",
+        "<div class=\"brand\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\" width=\"30\" height=\"30\" role=\"img\" aria-label=\"networkpanda\">",
+        "<circle cx=\"7.9\" cy=\"8.3\" r=\"4.0\" fill=\"#EEF4EE\"/><circle cx=\"24.1\" cy=\"8.3\" r=\"4.0\" fill=\"#EEF4EE\"/>",
+        "<circle cx=\"7.9\" cy=\"8.3\" r=\"2.35\" fill=\"#0F1513\"/><circle cx=\"24.1\" cy=\"8.3\" r=\"2.35\" fill=\"#0F1513\"/>",
+        "<path fill=\"#EEF4EE\" d=\"M16 4.8c5.2 0 9.6 2.7 10.9 7.7l-1.9 8.2c-1.1 3.6-4.8 5.9-9 5.9s-7.9-2.3-9-5.9l-1.9-8.2C6.4 7.5 10.8 4.8 16 4.8Z\"/>",
+        "<rect x=\"8.95\" y=\"10.95\" width=\"5.8\" height=\"7.9\" rx=\"2.2\" transform=\"rotate(-22 11.85 14.9)\" fill=\"#090D0C\"/>",
+        "<rect x=\"17.25\" y=\"10.95\" width=\"5.8\" height=\"7.9\" rx=\"2.2\" transform=\"rotate(22 20.15 14.9)\" fill=\"#090D0C\"/>",
+        "<rect x=\"10.75\" y=\"14.4\" width=\"3.0\" height=\"3.0\" transform=\"rotate(45 12.25 15.9)\" fill=\"#C8FF4D\"/>",
+        "<rect x=\"18.25\" y=\"14.4\" width=\"3.0\" height=\"3.0\" transform=\"rotate(45 19.75 15.9)\" fill=\"#C8FF4D\"/>",
+        "<path fill=\"#090D0C\" d=\"M14.4 20.9h3.2L16 23.2Z\"/>",
+        "<path d=\"M14.0 25.0h4.0\" stroke=\"#090D0C\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>",
+        "</svg>",
+        "<div><div class=\"brand-name\">networkpanda</div>",
+        "<div class=\"report-meta\">Local network intelligence</div></div>",
+        "</div>",
+    ));
     out.push_str("<h1>Incident report</h1>");
     let mode = if snap.simulated || snap.capture.mode == "demo" {
         "Demo network (simulated)".to_owned()
@@ -599,8 +615,10 @@ mod tests {
 
     #[test]
     fn low_severity_finding_with_critical_device_risk_is_act_now_on_both_surfaces() {
-        let mut t = Totals::default();
-        t.risk_critical = 1;
+        let t = Totals {
+            risk_critical: 1,
+            ..Totals::default()
+        };
         let (label, class, reason) = verdict_label(&t, 0, 0, 1);
         assert_eq!(label, "Act now");
         assert_eq!(class, "critical");
@@ -631,6 +649,8 @@ mod tests {
         assert!(html.contains("IPC-001"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("Demo network"));
+        assert!(html.contains("aria-label=\"networkpanda\""));
+        assert!(html.contains("--bg:#090d0c"));
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Timeline: one chronological story of findings, device activity and scans.
 //! Selecting an event opens a brief with lifecycle, risk trend and jump actions.
 
-use crate::gui::views::status_dot;
 use crate::gui::{theme, widgets as w, TimelineLens, UiState};
 #[cfg(test)]
 use crate::gui::View;
@@ -50,17 +49,17 @@ fn matches_lens(ev: &EventItem, lens: TimelineLens) -> bool {
 
 fn event_color(ev: &EventItem) -> Color32 {
     if ev.kind == "resolved" {
-        return theme::LIME;
+        return theme::OK;
     }
     if ev.finding_id.is_some() {
         return theme::severity_color(ev.severity);
     }
     match ev.kind.as_str() {
-        "scan" => theme::SKY,
-        "device" => theme::BLUE,
-        "streaming" => theme::MAGENTA,
-        "remote" => theme::ORANGE,
-        "iot" => theme::CYAN,
+        "scan" => theme::FILE,
+        "device" => theme::INFO,
+        "streaming" => theme::UPLOAD,
+        "remote" => theme::HIGH,
+        "iot" => theme::ACCENT,
         _ => theme::severity_color(ev.severity),
     }
 }
@@ -138,27 +137,27 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         (
             TimelineLens::All,
             format!("All {}", counts(TimelineLens::All)),
-            theme::CYAN,
+            theme::ACCENT,
         ),
         (
             TimelineLens::Threats,
             format!("Threats {}", counts(TimelineLens::Threats)),
-            theme::ORANGE,
+            theme::HIGH,
         ),
         (
             TimelineLens::Devices,
             format!("Devices {}", counts(TimelineLens::Devices)),
-            theme::BLUE,
+            theme::INFO,
         ),
         (
             TimelineLens::Scans,
             format!("Scans {}", counts(TimelineLens::Scans)),
-            theme::SKY,
+            theme::FILE,
         ),
         (
             TimelineLens::Resolved,
             format!("Resolved {}", counts(TimelineLens::Resolved)),
-            theme::LIME,
+            theme::OK,
         ),
     ];
     ui.scope_builder(
@@ -206,8 +205,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     // ---- Columns ----
     let top = area.top() + lens_h + 12.0;
     let body_h = (area.bottom() - top).max(120.0);
-    let gap = 24.0;
-    let left_w = ((area.width() - gap) * 0.56).clamp(330.0, 680.0);
+    let compact = area.width() < 760.0;
+    let gap = if compact { 14.0 } else { 24.0 };
+    let left_w = if compact {
+        ((area.width() - gap) * 0.52).clamp(230.0, 340.0)
+    } else {
+        ((area.width() - gap) * 0.56).clamp(330.0, 680.0)
+    };
     let list_rect = Rect::from_min_size(Pos2::new(area.left(), top), Vec2::new(left_w, body_h));
     let detail_rect = Rect::from_min_size(
         Pos2::new(area.left() + left_w + gap, top),
@@ -232,7 +236,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         list_rect,
         "Activity timeline",
         Some(&header_meta),
-        theme::CYAN,
+        theme::ACCENT,
     );
     if l_content.width() < 120.0 || l_content.height() < 60.0 {
         return;
@@ -242,7 +246,6 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let mut pick_event: Option<String> = None;
     if events.is_empty() {
         let c = l_content.center();
-        status_dot(&painter, Pos2::new(c.x, c.y - 24.0), theme::FAINT, false);
         painter.text(
             Pos2::new(c.x, c.y - 4.0),
             Align2::CENTER_CENTER,
@@ -562,7 +565,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let title_galley = w::layout_wrapped(
         &painter,
         &headline,
-        theme::display(20.0),
+        theme::display(if compact { 17.5 } else { 20.0 }),
         theme::TEXT,
         width,
     );
@@ -616,9 +619,9 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 format!("-{:.1}", d.risk_delta.abs())
             };
             let delta_col = if d.risk_delta > 0.05 {
-                theme::AMBER
+                theme::WARN
             } else if d.risk_delta < -0.05 {
-                theme::LIME
+                theme::OK
             } else {
                 theme::FAINT
             };
@@ -915,12 +918,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         painter.rect_filled(
             btn,
             egui::CornerRadius::same(2),
-            if hovered { theme::CYAN } else { theme::PANEL },
+            if hovered { theme::ACCENT } else { theme::PANEL },
         );
         painter.rect_stroke(
             btn,
             egui::CornerRadius::same(2),
-            Stroke::new(1.0, theme::CYAN),
+            Stroke::new(1.0, theme::ACCENT),
             egui::StrokeKind::Inside,
         );
         let label = "Open device";
@@ -931,7 +934,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::LEFT_CENTER,
             label,
             font,
-            if hovered { theme::PANEL } else { theme::CYAN },
+            if hovered { theme::PANEL } else { theme::ACCENT },
         );
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -961,7 +964,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             painter.rect_stroke(
                 btn,
                 egui::CornerRadius::same(2),
-                Stroke::new(1.0, theme::alpha(theme::ORANGE, 180)),
+                Stroke::new(1.0, theme::alpha(theme::HIGH, 180)),
                 egui::StrokeKind::Inside,
             );
             let label = "Open finding";
@@ -972,7 +975,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Align2::LEFT_CENTER,
                 label,
                 font,
-                if hovered { theme::TEXT } else { theme::ORANGE },
+                if hovered { theme::TEXT } else { theme::HIGH },
             );
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

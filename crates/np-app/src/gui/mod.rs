@@ -1,6 +1,7 @@
 //! Application shell: backend abstraction, window loop, application bar,
 //! view heading, error banner and view dispatch.
 
+pub mod brand;
 pub mod palette;
 pub mod theme;
 pub mod views;
@@ -725,7 +726,7 @@ impl App {
         paint_background(ui.painter(), full);
 
         // ---- Sidebar rail: mode, brand, scan, capture state ----
-        let side_w = SIDE_W.min((full.width() * 0.24).clamp(190.0, 224.0));
+        let side_w = SIDE_W.min((full.width() * 0.24).clamp(196.0, 232.0));
         let side_rect =
             Rect::from_min_max(full.min, Pos2::new(full.left() + side_w, full.bottom()));
         draw_sidebar(ui, side_rect, snap, state, backend, time);
@@ -993,6 +994,9 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
         .with_app_id("networkpanda")
         .with_inner_size(size)
         .with_min_inner_size([800.0, 600.0]);
+    if let Some(icon) = brand::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     if options.screenshot.is_some() {
         // Deterministic 1:1 capture regardless of desktop scale.
         viewport = viewport.with_position([40.0, 40.0]);
@@ -1019,7 +1023,7 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
 // Background
 // ---------------------------------------------------------------------------
 
-const SIDE_W: f32 = 212.0;
+const SIDE_W: f32 = 228.0;
 
 fn paint_background(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, CornerRadius::ZERO, theme::BG);
@@ -1048,26 +1052,35 @@ fn draw_sidebar(
     let right = rect.right();
 
     // ---- Brand ----
-    let brand_cy = rect.top() + 34.0;
-    draw_logo_mark(&painter, Pos2::new(left + 27.0, brand_cy));
-    painter.text(
-        Pos2::new(left + 48.0, brand_cy - 4.0),
-        Align2::LEFT_CENTER,
+    brand::draw_logo_mark(
+        &painter,
+        Pos2::new(left + 31.0, rect.top() + 36.0),
+        28.0,
+    );
+    let wordmark = w::fit_text(
+        &painter,
         "networkpanda",
+        &theme::display(16.5),
+        right - (left + 51.0) - 12.0,
+    );
+    painter.text(
+        Pos2::new(left + 51.0, rect.top() + 30.0),
+        Align2::LEFT_CENTER,
+        wordmark,
         theme::display(16.5),
         theme::TEXT,
     );
     painter.text(
-        Pos2::new(left + 48.5, brand_cy + 11.5),
+        Pos2::new(left + 51.5, rect.top() + 46.0),
         Align2::LEFT_CENTER,
-        "v0.1.0 · packet bench",
-        theme::sans(9.5),
+        "PACKET BENCH · v0.1.0",
+        theme::sans_md(8.8),
         theme::FAINT,
     );
     painter.line_segment(
         [
-            Pos2::new(left + 14.0, rect.top() + 68.0),
-            Pos2::new(right - 14.0, rect.top() + 68.0),
+            Pos2::new(left + 16.0, rect.top() + 72.0),
+            Pos2::new(right - 16.0, rect.top() + 72.0),
         ],
         Stroke::new(1.0, theme::BORDER),
     );
@@ -1089,8 +1102,8 @@ fn draw_sidebar(
         (View::Network, None, false),
         (View::Timeline, None, false),
     ];
-    let row_h = 34.0;
-    let mut y = rect.top() + 84.0;
+    let row_h = 36.0;
+    let mut y = rect.top() + 86.0;
     for (view, badge, urgent) in nav {
         let row = Rect::from_min_size(
             Pos2::new(left + 10.0, y),
@@ -1104,33 +1117,35 @@ fn draw_sidebar(
         let active = state.view == view;
         let hovered = resp.hovered();
         if active {
-            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::CYAN, 24));
-            painter.rect_stroke(
-                row,
-                CornerRadius::same(2),
-                Stroke::new(1.0, theme::alpha(theme::CYAN, 90)),
-                StrokeKind::Inside,
+            painter.rect_filled(row, CornerRadius::same(4), theme::alpha(theme::ACCENT, 28));
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(row.left() + 1.0, row.top() + 8.0),
+                    Vec2::new(3.0, row.height() - 16.0),
+                ),
+                CornerRadius::same(1),
+                theme::ACCENT,
             );
         } else if hovered {
-            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::RAISED, 170));
+            painter.rect_filled(row, CornerRadius::same(4), theme::alpha(theme::PANEL2, 220));
         }
-        let key_col = if active { theme::CYAN } else { theme::FAINT };
+        let key_col = if active { theme::ACCENT } else { theme::FAINT };
         painter.text(
-            Pos2::new(row.left() + 11.0, row.center().y),
+            Pos2::new(row.left() + 15.0, row.center().y),
             Align2::LEFT_CENTER,
             (view.index() + 1).to_string(),
-            theme::sans_md(10.0),
+            theme::data(10.0),
             key_col,
         );
         let label_col = if active {
-            theme::CYAN
+            theme::ACCENT
         } else if hovered {
             theme::TEXT
         } else {
             theme::DIM
         };
         painter.text(
-            Pos2::new(row.left() + 28.0, row.center().y),
+            Pos2::new(row.left() + 34.0, row.center().y),
             Align2::LEFT_CENTER,
             view.name(),
             if active {
@@ -1142,17 +1157,17 @@ fn draw_sidebar(
         );
         if let Some(b) = badge {
             let bcol = if urgent {
-                theme::RED
+                theme::CRITICAL
             } else if active {
-                theme::CYAN
+                theme::ACCENT
             } else {
                 theme::FAINT
             };
             painter.text(
-                Pos2::new(row.right() - 11.0, row.center().y),
+                Pos2::new(row.right() - 12.0, row.center().y),
                 Align2::RIGHT_CENTER,
                 b,
-                theme::sans_md(10.5),
+                theme::data(10.5),
                 bcol,
             );
         }
@@ -1165,67 +1180,8 @@ fn draw_sidebar(
         y += row_h + 4.0;
     }
 
-    // ---- Shortcut hints ----
-    let hints = [
-        ("1–6", "Switch view"),
-        ("/", "Search current view"),
-        ("Ctrl K", "Jump anywhere"),
-        ("S", "Scan network"),
-        ("Space", "Pause live view"),
-    ];
-    let mut hy = y + 26.0;
-    if hy + 140.0 < rect.bottom() - 190.0 {
-        painter.text(
-            Pos2::new(left + 14.0, hy),
-            Align2::LEFT_CENTER,
-            "SHORTCUTS",
-            theme::sans_md(9.5),
-            theme::FAINT,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(left + 14.0, hy + 13.0),
-                Pos2::new(right - 14.0, hy + 13.0),
-            ],
-            Stroke::new(1.0, theme::BORDER),
-        );
-        hy += 30.0;
-        for (key, label) in hints {
-            let chip_w = if key.chars().count() > 2 { 42.0 } else { 34.0 };
-            let chip =
-                Rect::from_min_size(Pos2::new(left + 14.0, hy - 9.0), Vec2::new(chip_w, 18.0));
-            painter.rect_filled(chip, CornerRadius::same(2), theme::PANEL2);
-            painter.rect_stroke(
-                chip,
-                CornerRadius::same(2),
-                Stroke::new(1.0, theme::BORDER),
-                StrokeKind::Inside,
-            );
-            painter.text(
-                chip.center(),
-                Align2::CENTER_CENTER,
-                key,
-                theme::sans_md(9.5),
-                theme::DIM,
-            );
-            painter.text(
-                Pos2::new(left + 24.0 + chip_w, hy),
-                Align2::LEFT_CENTER,
-                w::fit_text(
-                    &painter,
-                    label,
-                    &theme::sans(11.0),
-                    right - (left + 24.0 + chip_w) - 10.0,
-                ),
-                theme::sans(11.0),
-                theme::FAINT,
-            );
-            hy += 26.0;
-        }
-    }
-
     // ---- Scan action pinned to the bottom ----
-    let btn_h = 36.0;
+    let btn_h = 38.0;
     let btn = Rect::from_min_size(
         Pos2::new(left + 12.0, rect.bottom() - 16.0 - btn_h),
         Vec2::new(rect.width() - 24.0, btn_h),
@@ -1239,16 +1195,20 @@ fn draw_sidebar(
         0.0
     };
     let transient = if snap.scan.running {
-        Some((format!("Scanning · {:.0}s", elapsed), theme::CYAN))
-    } else { snap.scan.last_error.as_deref().map(|err| (
-            w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 30.0),
-            theme::AMBER,
-        )) };
+        Some((format!("Scanning · {:.0}s", elapsed), theme::ACCENT))
+    } else {
+        snap.scan.last_error.as_deref().map(|err| {
+            (
+                w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 32.0),
+                theme::WARN,
+            )
+        })
+    };
     if let Some((line, col)) = transient {
         painter.text(
-            Pos2::new(left + 14.0, sep_y - 12.0),
+            Pos2::new(left + 15.0, sep_y - 13.0),
             Align2::LEFT_CENTER,
-            w::fit_text(&painter, &line, &theme::sans_md(11.0), rect.width() - 28.0),
+            w::fit_text(&painter, &line, &theme::sans_md(11.0), rect.width() - 30.0),
             theme::sans_md(11.0),
             col,
         );
@@ -1257,14 +1217,14 @@ fn draw_sidebar(
     // Hairline + capture state block.
     painter.line_segment(
         [
-            Pos2::new(left + 14.0, sep_y),
-            Pos2::new(right - 14.0, sep_y),
+            Pos2::new(left + 16.0, sep_y),
+            Pos2::new(right - 16.0, sep_y),
         ],
         Stroke::new(1.0, theme::BORDER),
     );
     let demo = snap.simulated || snap.capture.mode == "demo";
     let (cap_label, cap_col) = if state.paused {
-        ("View paused".to_owned(), theme::AMBER)
+        ("View paused".to_owned(), theme::WARN)
     } else if demo {
         (
             if state.startup_notice.is_some() {
@@ -1272,29 +1232,36 @@ fn draw_sidebar(
             } else {
                 "Demo network".to_owned()
             },
-            theme::CYAN,
+            theme::ACCENT,
         )
     } else if snap.capture.mode == "replay" {
-        ("Replaying capture".to_owned(), theme::CYAN)
+        ("Replaying capture".to_owned(), theme::ACCENT)
     } else if snap.capture.error.is_some() {
-        ("Capture unavailable".to_owned(), theme::RED)
+        ("Capture unavailable".to_owned(), theme::CRITICAL)
     } else if snap.capture.running {
-        ("Live capture".to_owned(), theme::LIME)
+        ("Live capture".to_owned(), theme::OK)
     } else {
-        ("Capture stopped".to_owned(), theme::AMBER)
+        ("Capture stopped".to_owned(), theme::WARN)
     };
-    let cap_y = sep_y - 46.0;
-    painter.circle_filled(Pos2::new(left + 17.0, cap_y), 3.0, cap_col);
+    let cap_y = sep_y - 52.0;
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(left + 15.0, cap_y - 5.0),
+            Vec2::new(2.5, 10.0),
+        ),
+        CornerRadius::same(1),
+        cap_col,
+    );
     painter.text(
-        Pos2::new(left + 27.0, cap_y),
+        Pos2::new(left + 25.0, cap_y),
         Align2::LEFT_CENTER,
         w::fit_text(
             &painter,
             &cap_label,
-            &theme::sans_md(11.5),
-            rect.width() - 42.0,
+            &theme::sans_sb(11.5),
+            rect.width() - 41.0,
         ),
-        theme::sans_md(11.5),
+        theme::sans_sb(11.5),
         theme::TEXT,
     );
     let link_line = if state.paused {
@@ -1309,23 +1276,23 @@ fn draw_sidebar(
             .unwrap_or_else(|| snap.capture.link.clone())
     };
     painter.text(
-        Pos2::new(left + 27.0, cap_y + 18.0),
+        Pos2::new(left + 25.0, cap_y + 17.0),
         Align2::LEFT_CENTER,
         w::fit_text(
             &painter,
             &link_line,
             &theme::sans(10.5),
-            rect.width() - 42.0,
+            rect.width() - 41.0,
         ),
         theme::sans(10.5),
         theme::FAINT,
     );
     let clock = format!("{} UTC", w::utc_hms(snap.now));
     painter.text(
-        Pos2::new(left + 14.0, cap_y - 30.0),
+        Pos2::new(left + 15.0, cap_y - 26.0),
         Align2::LEFT_CENTER,
         clock,
-        theme::sans_md(11.0),
+        theme::data(10.0),
         theme::DIM,
     );
     let pkts = format!(
@@ -1333,13 +1300,14 @@ fn draw_sidebar(
         w::compact_count(snap.capture.packets),
         w::human_bytes(snap.capture.bytes)
     );
-    let pw = w::measure(&painter, &pkts, &theme::sans(10.5));
-    if left + 14.0 + 84.0 < right - 14.0 - pw {
+    let pkts_font = theme::data(9.5);
+    let pw = w::measure(&painter, &pkts, &pkts_font);
+    if left + 15.0 + 88.0 < right - 14.0 - pw {
         painter.text(
-            Pos2::new(right - 14.0, cap_y - 30.0),
+            Pos2::new(right - 15.0, cap_y - 26.0),
             Align2::RIGHT_CENTER,
             pkts,
-            theme::sans(10.5),
+            pkts_font,
             theme::FAINT,
         );
     }
@@ -1349,51 +1317,56 @@ fn draw_sidebar(
     let btn_resp = ui.interact(btn, ui.scope_id().with("scan-btn"), Sense::click());
     let btn_hover = btn_resp.hovered() && !running;
     if running {
-        painter.rect_filled(btn, CornerRadius::same(2), theme::alpha(theme::CYAN, 16));
+        painter.rect_filled(btn, CornerRadius::same(4), theme::alpha(theme::ACCENT, 16));
         painter.rect_stroke(
             btn,
-            CornerRadius::same(2),
-            Stroke::new(1.0, theme::CYAN),
+            CornerRadius::same(4),
+            Stroke::new(1.0, theme::ACCENT),
             StrokeKind::Inside,
         );
-        let spin_c = Pos2::new(btn.left() + 18.0, btn.center().y);
+        let spin_c = Pos2::new(btn.left() + 20.0, btn.center().y);
         let a0 = (time * 4.5) as f32;
         for k in 0..8 {
             let ang = a0 + k as f32 * std::f32::consts::TAU / 8.0;
             let p = spin_c + Vec2::new(ang.cos(), ang.sin()) * 4.5;
             let a = (50 + k * 24) as u8;
-            painter.circle_filled(p, 1.2, theme::alpha(theme::CYAN, a));
+            painter.circle_filled(p, 1.2, theme::alpha(theme::ACCENT, a));
         }
         painter.text(
-            Pos2::new(btn.center().x + 7.0, btn.center().y),
+            Pos2::new(btn.center().x + 8.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scanning…",
             theme::sans_md(12.0),
-            theme::CYAN,
+            theme::ACCENT,
         );
     } else {
         painter.rect_filled(
             btn,
-            CornerRadius::same(2),
+            CornerRadius::same(4),
             if btn_hover {
-                Color32::from_rgb(0xE4, 0xFF, 0x8C)
+                theme::ACCENT_HOVER
             } else {
-                theme::CYAN
+                theme::ACCENT
             },
         );
         painter.text(
-            Pos2::new(btn.center().x - 7.0, btn.center().y),
+            Pos2::new(btn.center().x - 4.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scan network",
-            theme::sans_bd(12.0),
+            theme::sans_bd(12.5),
             theme::DEEP,
         );
+        let keycap = Rect::from_center_size(
+            Pos2::new(btn.right() - 20.0, btn.center().y),
+            Vec2::new(20.0, 20.0),
+        );
+        painter.rect_filled(keycap, CornerRadius::same(3), theme::alpha(theme::DEEP, 26));
         painter.text(
-            Pos2::new(btn.right() - 12.0, btn.center().y),
-            Align2::RIGHT_CENTER,
+            keycap.center(),
+            Align2::CENTER_CENTER,
             "S",
-            theme::sans_md(10.5),
-            theme::alpha(theme::DEEP, 200),
+            theme::data(10.5),
+            theme::alpha(theme::DEEP, 210),
         );
     }
     if btn_resp.clicked() && !running {
@@ -1403,38 +1376,6 @@ fn draw_sidebar(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let _ = btn_resp.on_hover_text("Scan local subnets for devices and open ports (S)");
-}
-
-fn draw_logo_mark(painter: &egui::Painter, c: Pos2) {
-    let bone = theme::TEXT;
-    let ink = theme::DEEP;
-    // Ears and chiselled face.
-    painter.circle_filled(c + Vec2::new(-7.2, -7.0), 4.0, bone);
-    painter.circle_filled(c + Vec2::new(7.2, -7.0), 4.0, bone);
-    let face = c + Vec2::new(0.0, 1.4);
-    painter.circle_filled(face, 9.8, bone);
-    // Eye patches are tilted ovals, eyes are live signal nodes.
-    for side in [-1.0f32, 1.0f32] {
-        let ec = face + Vec2::new(side * 3.8, -0.9);
-        painter.circle_filled(ec, 2.85, ink);
-        painter.circle_filled(ec + Vec2::new(-0.25 * side, -0.35), 0.95, theme::CYAN);
-    }
-    painter.circle_filled(face + Vec2::new(0.0, 3.6), 1.35, ink);
-    let mouth_y = face.y + 5.2;
-    painter.line_segment(
-        [
-            Pos2::new(face.x - 2.0, mouth_y),
-            Pos2::new(face.x, mouth_y + 1.1),
-        ],
-        Stroke::new(1.1, ink),
-    );
-    painter.line_segment(
-        [
-            Pos2::new(face.x, mouth_y + 1.1),
-            Pos2::new(face.x + 2.0, mouth_y),
-        ],
-        Stroke::new(1.1, ink),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1450,31 +1391,114 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiStat
     );
     let cy = rect.center().y;
     let right = rect.right() - 24.0;
-    let btn_h = 26.0;
+    let btn_h = 28.0;
     let help_rect = Rect::from_min_size(
-        Pos2::new(right - 28.0, cy - btn_h / 2.0),
-        Vec2::new(28.0, btn_h),
+        Pos2::new(right - 30.0, cy - btn_h / 2.0),
+        Vec2::new(30.0, btn_h),
     );
     let report_rect = Rect::from_min_size(
-        Pos2::new(help_rect.left() - 8.0 - 88.0, cy - btn_h / 2.0),
-        Vec2::new(88.0, btn_h),
+        Pos2::new(help_rect.left() - 8.0 - 78.0, cy - btn_h / 2.0),
+        Vec2::new(78.0, btn_h),
     );
-    let pause_w = 82.0;
+    let pause_w = 84.0;
     let pause_rect = Rect::from_min_size(
         Pos2::new(report_rect.left() - 8.0 - pause_w, cy - btn_h / 2.0),
         Vec2::new(pause_w, btn_h),
     );
 
-    let pause_clicked = header_button(
+    // Command-palette trigger: discoverable beside the view actions.
+    let search_w = 196.0;
+    let search_rect = Rect::from_min_size(
+        Pos2::new(pause_rect.left() - 10.0 - search_w, cy - btn_h / 2.0),
+        Vec2::new(search_w, btn_h),
+    );
+    let show_search = search_rect.left() > rect.left() + 250.0;
+    if show_search {
+        let resp = ui.interact(
+            search_rect,
+            ui.scope_id().with("palette-chip"),
+            Sense::click(),
+        );
+        let hov = resp.hovered();
+        painter.rect_filled(
+            search_rect,
+            CornerRadius::same(4),
+            if hov { theme::RAISED } else { theme::PANEL },
+        );
+        painter.rect_stroke(
+            search_rect,
+            CornerRadius::same(4),
+            Stroke::new(
+                1.0,
+                if hov {
+                    theme::alpha(theme::ACCENT, 150)
+                } else {
+                    theme::BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let gx = search_rect.left() + 14.0;
+        let gy = cy - 1.0;
+        let glyph_col = if hov { theme::ACCENT } else { theme::FAINT };
+        painter.circle_stroke(Pos2::new(gx - 1.0, gy - 0.5), 3.4, Stroke::new(1.2, glyph_col));
+        painter.line_segment(
+            [
+                Pos2::new(gx + 1.6, gy + 2.0),
+                Pos2::new(gx + 4.4, gy + 4.8),
+            ],
+            Stroke::new(1.2, glyph_col),
+        );
+        painter.text(
+            Pos2::new(search_rect.left() + 26.0, cy),
+            Align2::LEFT_CENTER,
+            "Jump to…",
+            theme::sans(11.5),
+            if hov { theme::TEXT } else { theme::FAINT },
+        );
+        let key_font = theme::data(9.5);
+        let kw = w::measure(&painter, "Ctrl K", &key_font);
+        let key_rect = Rect::from_min_size(
+            Pos2::new(search_rect.right() - kw - 18.0, cy - 8.5),
+            Vec2::new(kw + 12.0, 17.0),
+        );
+        painter.rect_filled(key_rect, CornerRadius::same(3), theme::PANEL2);
+        painter.rect_stroke(
+            key_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            key_rect.center(),
+            Align2::CENTER_CENTER,
+            "Ctrl K",
+            key_font,
+            theme::FAINT,
+        );
+        if resp.clicked() {
+            state.palette_open = true;
+            state.palette_query.clear();
+            state.palette_index = 0;
+            state.palette_focus = true;
+            state.help_open = false;
+            ui.ctx()
+                .memory_mut(|m| m.request_focus(egui::Id::unique("np-palette-input")));
+        }
+        if hov {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+
+    if header_button(
         ui,
         &painter,
         pause_rect,
         if state.paused { "Resume" } else { "Pause" },
         "pause-btn",
         state.paused,
-        theme::AMBER,
-    );
-    if pause_clicked {
+        theme::WARN,
+    ) {
         state.paused = !state.paused;
         let msg = if state.paused {
             "Live view paused"
@@ -1490,7 +1514,7 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiStat
         "Report",
         "report-btn",
         false,
-        theme::CYAN,
+        theme::ACCENT,
     ) {
         state.export_report(snap);
     }
@@ -1501,86 +1525,123 @@ fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiStat
         "?",
         "help-btn",
         state.help_open,
-        theme::CYAN,
+        theme::ACCENT,
     ) {
         state.help_open = true;
     }
 
     let title = state.view.name();
-    let title_font = theme::display(23.0);
-    let title_font_measure = title_font.clone();
+    let title_font = theme::display(24.0);
     painter.text(
         Pos2::new(rect.left() + 24.0, cy),
         Align2::LEFT_CENTER,
         title,
-        title_font,
+        title_font.clone(),
         theme::TEXT,
     );
-    let tw = w::measure(&painter, title, &title_font_measure);
+    let tw = w::measure(&painter, title, &title_font);
+    let title_end = rect.left() + 24.0 + tw;
+    let controls_left = if show_search {
+        search_rect.left()
+    } else {
+        pause_rect.left()
+    };
+    let status_right = controls_left - 16.0;
     let scope = network_scope(snap);
-    let scope_font = theme::sans_md(11.5);
-    let sx = rect.left() + 24.0 + tw + 16.0;
-    painter.line_segment(
-        [Pos2::new(sx - 9.0, cy - 9.0), Pos2::new(sx - 9.0, cy + 9.0)],
-        Stroke::new(1.0, theme::BORDER),
-    );
-    let status_worst = w::measure(
-        &painter,
-        "Last scan · 99 hosts · 99.9s",
-        &theme::sans(11.0),
-    );
-    let scope_max = (pause_rect.left() - 20.0 - sx)
-        .clamp(50.0, 330.0)
-        .min((pause_rect.left() - 16.0 - status_worst - 8.0 - sx).max(50.0));
-    painter.text(
-        Pos2::new(sx, cy),
-        Align2::LEFT_CENTER,
-        w::fit_text(&painter, &scope, &scope_font, scope_max),
-        scope_font,
-        theme::FAINT,
-    );
+    let scope_font = theme::data(10.5);
+    let status_font = theme::sans(10.5);
 
-    let status_right = pause_rect.left() - 16.0;
-    let status_max = (status_right - (sx + 90.0)).clamp(60.0, 310.0);
-    if status_max > 70.0 {
-        if snap.scan.running {
-            let elapsed = (snap.now - snap.scan.started_unix).max(0.0);
-            let msg = format!("Scanning {scope} · {elapsed:.0}s");
-            let font = theme::sans_md(11.5);
-            let fitted = w::fit_text(&painter, &msg, &font, status_max);
-            painter.text(
-                Pos2::new(status_right, cy),
-                Align2::RIGHT_CENTER,
-                fitted,
-                font,
-                theme::CYAN,
-            );
-        } else if let Some(err) = snap.scan.last_error.as_deref() {
-            let font = theme::sans_md(11.5);
-            let fitted = w::fit_text(&painter, err, &font, status_max);
-            painter.text(
-                Pos2::new(status_right, cy),
-                Align2::RIGHT_CENTER,
-                fitted,
-                font,
-                theme::AMBER,
-            );
-        } else if snap.scan.state == "done" {
-            let msg = format!(
+    // Status: full sentence only when the header has room for it, otherwise a
+    // compact reading. Scanning/error states always have something to say.
+    let (full_status, compact_status, status_col, status_font_use): (
+        String,
+        String,
+        Color32,
+        eframe::egui::FontId,
+    ) = if snap.scan.running {
+        let elapsed = (snap.now - snap.scan.started_unix).max(0.0);
+        (
+            format!("Scanning {scope} · {elapsed:.0}s"),
+            format!("Scanning · {elapsed:.0}s"),
+            theme::ACCENT,
+            theme::sans_md(10.5),
+        )
+    } else if let Some(err) = snap.scan.last_error.as_deref() {
+        (
+            err.to_owned(),
+            "Last scan failed".to_owned(),
+            theme::WARN,
+            theme::sans_md(10.5),
+        )
+    } else if snap.scan.state == "done" {
+        (
+            format!(
                 "Last scan · {} hosts · {:.1}s",
                 snap.scan.hosts_found,
                 snap.scan.duration_ms as f64 / 1000.0
-            );
-            let font = theme::sans(11.0);
-            let fitted = w::fit_text(&painter, &msg, &font, status_max);
-            painter.text(
-                Pos2::new(status_right, cy),
-                Align2::RIGHT_CENTER,
-                fitted,
-                font,
-                theme::FAINT,
-            );
-        }
+            ),
+            format!(
+                "{} hosts · {:.1}s",
+                snap.scan.hosts_found,
+                snap.scan.duration_ms as f64 / 1000.0
+            ),
+            theme::FAINT,
+            status_font.clone(),
+        )
+    } else {
+        (String::new(), String::new(), theme::FAINT, status_font.clone())
+    };
+
+    let space = (status_right - title_end - 12.0).max(0.0);
+    let full_w = if full_status.is_empty() {
+        0.0
+    } else {
+        w::measure(&painter, &full_status, &status_font_use)
+    };
+    let compact_w = if compact_status.is_empty() {
+        0.0
+    } else {
+        w::measure(&painter, &compact_status, &status_font_use)
+    };
+    let scope_min = 140.0;
+    if !full_status.is_empty() && full_w + scope_min + 28.0 <= space {
+        let sx = title_end + 16.0;
+        painter.line_segment(
+            [Pos2::new(sx - 10.0, cy - 10.0), Pos2::new(sx - 10.0, cy + 10.0)],
+            Stroke::new(1.0, theme::BORDER),
+        );
+        let scope_max = (space - full_w - 28.0).clamp(40.0, 380.0);
+        painter.text(
+            Pos2::new(sx, cy),
+            Align2::LEFT_CENTER,
+            w::fit_text(&painter, &scope, &scope_font, scope_max),
+            scope_font,
+            theme::FAINT,
+        );
+        painter.text(
+            Pos2::new(status_right, cy),
+            Align2::RIGHT_CENTER,
+            &full_status,
+            status_font_use,
+            status_col,
+        );
+    } else if !compact_status.is_empty() && compact_w <= space {
+        painter.text(
+            Pos2::new(status_right, cy),
+            Align2::RIGHT_CENTER,
+            &compact_status,
+            status_font_use,
+            status_col,
+        );
+    } else if !full_status.is_empty() && space > 50.0 {
+        let fitted = w::fit_text(&painter, &full_status, &status_font_use, space.min(180.0));
+        painter.text(
+            Pos2::new(status_right, cy),
+            Align2::RIGHT_CENTER,
+            fitted,
+            status_font_use,
+            status_col,
+        );
     }
 }
 
@@ -1596,21 +1657,21 @@ fn header_button(
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let hovered = resp.hovered();
     let fill = if active {
-        theme::alpha(accent, 28)
+        theme::alpha(accent, 26)
     } else if hovered {
         theme::RAISED
     } else {
         theme::PANEL
     };
     let border = if active || hovered {
-        theme::alpha(accent, 190)
+        theme::alpha(accent, 180)
     } else {
         theme::BORDER
     };
-    painter.rect_filled(rect, CornerRadius::same(2), fill);
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(2),
+        CornerRadius::same(4),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
@@ -1623,7 +1684,7 @@ fn header_button(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        theme::sans_md(11.0),
+        theme::sans_md(11.5),
         color,
     );
     if hovered {
@@ -1657,11 +1718,11 @@ fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
     painter.rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgb(0x2A, 0x12, 0x1A),
+        theme::ERROR_BG,
     );
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::alpha(theme::RED, 140)),
+        Stroke::new(1.0, theme::alpha(theme::CRITICAL, 140)),
     );
     let cy = rect.center().y;
     let x = rect.left() + 24.0;
@@ -1672,7 +1733,7 @@ fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
         Align2::LEFT_CENTER,
         "CAPTURE",
         tag_font,
-        theme::RED,
+        theme::CRITICAL,
     );
     let tag_w = w::measure(&painter, "CAPTURE", &tag_font_measure);
     let x = x + tag_w + 12.0;
@@ -1730,11 +1791,11 @@ fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &mut UiState
     painter.rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgb(0x22, 0x1C, 0x12),
+        theme::NOTICE_BG,
     );
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::alpha(theme::AMBER, 140)),
+        Stroke::new(1.0, theme::alpha(theme::WARN, 140)),
     );
     let cy = rect.center().y;
     let x = rect.left() + 24.0;
@@ -1750,7 +1811,7 @@ fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &mut UiState
         Align2::LEFT_CENTER,
         tag,
         tag_font,
-        theme::AMBER,
+        theme::WARN,
     );
     let close_rect =
         Rect::from_center_size(Pos2::new(rect.right() - 20.0, cy), Vec2::new(24.0, 24.0));
@@ -1808,13 +1869,13 @@ fn draw_toast(ui: &mut Ui, state: &mut UiState) {
     painter.rect_stroke(
         rect,
         CornerRadius::same(2),
-        Stroke::new(1.0, theme::alpha(theme::CYAN, 170)),
+        Stroke::new(1.0, theme::alpha(theme::ACCENT, 170)),
         StrokeKind::Inside,
     );
     painter.circle_filled(
         Pos2::new(rect.left() + 14.0, rect.center().y),
         3.0,
-        theme::CYAN,
+        theme::ACCENT,
     );
     painter.text(
         Pos2::new(rect.left() + 26.0, rect.center().y),
@@ -1843,7 +1904,7 @@ fn draw_help(ui: &mut Ui, state: &mut UiState) {
                 ui.label(
                     egui::RichText::new(text)
                         .font(theme::sans_bd(11.0))
-                        .color(theme::CYAN),
+                        .color(theme::ACCENT),
                 );
             };
             let row = |ui: &mut Ui, keys: &str, desc: &str| {

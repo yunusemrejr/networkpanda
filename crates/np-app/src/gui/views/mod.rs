@@ -8,7 +8,7 @@ pub mod timeline;
 pub mod traffic;
 
 use crate::gui::theme;
-use egui::{Color32, Pos2, Rect, Stroke, Ui};
+use egui::{Pos2, Rect, Stroke, Ui};
 
 /// Flat underlined search field with a magnifier glyph. Returns true on edit.
 pub fn search_box(
@@ -68,7 +68,3 @@ pub fn search_box(
     changed
 }
 
-/// Small solid status dot; always paired with a text label.
-pub fn status_dot(painter: &egui::Painter, center: Pos2, color: Color32, _glow: bool) {
-    painter.circle_filled(center, 2.8, color);
-}

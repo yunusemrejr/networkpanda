@@ -234,12 +234,12 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
 
 fn kind_color(kind: &str) -> Color32 {
     match kind {
-        "ACTION" => theme::CYAN,
-        "VIEW" => theme::BLUE,
-        "DEVICE" => theme::LIME,
-        "FLOW" => theme::SKY,
-        "FINDING" => theme::ORANGE,
-        "HELP" => theme::VIOLET,
+        "ACTION" => theme::ACCENT,
+        "VIEW" => theme::INFO,
+        "DEVICE" => theme::OK,
+        "FLOW" => theme::FILE,
+        "FINDING" => theme::HIGH,
+        "HELP" => theme::DNS,
         _ => theme::DIM,
     }
 }
@@ -255,7 +255,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
         .show(&ctx, |ui| {
             egui::Frame::NONE
                 .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::alpha(theme::CYAN, 150)))
+                .stroke(Stroke::new(1.0, theme::alpha(theme::ACCENT, 150)))
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
                     ui.set_width(620.0);
@@ -263,7 +263,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                         ui.label(
                             egui::RichText::new("JUMP TO")
                                 .font(theme::sans_bd(10.5))
-                                .color(theme::CYAN),
+                                .color(theme::ACCENT),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
@@ -333,18 +333,18 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                                         p.rect_filled(
                                             rect,
                                             CornerRadius::same(2),
-                                            theme::alpha(theme::CYAN, 22),
+                                            theme::alpha(theme::ACCENT, 22),
                                         );
                                         p.rect_stroke(
                                             rect,
                                             CornerRadius::same(2),
-                                            Stroke::new(1.0, theme::alpha(theme::CYAN, 90)),
+                                            Stroke::new(1.0, theme::alpha(theme::ACCENT, 90)),
                                             egui::StrokeKind::Inside,
                                         );
                                         p.rect_filled(
                                             Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
                                             CornerRadius::ZERO,
-                                            theme::CYAN,
+                                            theme::ACCENT,
                                         );
                                     } else if resp.hovered() {
                                         p.rect_filled(

@@ -51,3 +51,28 @@ not compare; warm-run set below is the comparison set.
 | Replay benchmark warm | wall 0.44/0.44/0.44 s, peak RSS ~63.5-63.8 MB, 50k frames | `/usr/bin/time -v ./run.sh --replay /tmp/bench.pcap --json` x3 warm |
 
 Re-verified after final edits: paused-demo idle CPU 0.00% average over 60 s pidstat after pause settle (unpaused ~14-16%); docs/*.png regenerated from the final 1440x900 screenshots.
+
+## After brand & responsive console pass (2026-12-24)
+
+This pass replaced the plum/teal console skin with the pine-black "phosphor
+bench" identity, bundled Sora + Archivo + DM Mono, added the vector panda mark
+(window chrome, favicon-style assets, exported report header), and gave every
+view a dedicated compact layout for the 800×600 minimum window.
+
+| Aspect | After | How measured |
+| --- | --- | --- |
+| Native+Rust suites | all green — 58 np-app + 43 np-core tests, C capture and C++ ML suites pass | `./scripts/check.sh` exit 0 |
+| Release binary | 16,476,336 bytes | `stat -c %s target/release/networkpanda` |
+| `./run.sh --demo --json` | exit 0, 0.026 s warm, valid JSON 110,428–110,450 bytes, 17 top-level keys | 3 runs, `python json.load` |
+| `./run.sh --demo --csv` | exit 0, 39 flow rows + header | `/tmp/np_flows.csv` |
+| Screenshots 1440×900 | all 6 views exit 0, exact 1440×900 PNGs in `docs/` | `env -u DISPLAY -u WAYLAND_DISPLAY ./run.sh --demo --view <v> --screenshot docs/<v>.png --delay-ms 2600` |
+| Screenshots 800×600 | all 6 views exit 0, exact 800×600 PNGs | same with `NP_WINDOW_SIZE=800x600` (`.ogpi/final_compact/`) |
+| Exported HTML report | offline single file renders in Chromium with pine palette, inline panda mark and readable tables | previewed via headless Chromium full-page screenshot |
+| Glyph coverage | `↓ ↑` resolved through epaint's `Ubuntu-Light` fallback (bundled fonts lack arrows) | final compact/wide renders show arrows, no tofu boxes |
+
+Fixed in this pass: right-rail duplication and evidence truncation on Overview,
+compact topology labels / ML panel collision / 4-column clipping on Network,
+incident title crowding and narrow brief on Timeline, clipped action buttons and
+hidden recommendation on Threats, status-dot clutter across all views, and
+old-palette report CSS. Known pre-existing clippy warning left untouched:
+`export_csv.rs` test snapshot initializer.

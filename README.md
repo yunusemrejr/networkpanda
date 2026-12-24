@@ -10,11 +10,35 @@ external network dependency.
 
 ![networkpanda overview](docs/overview.png)
 
+![networkpanda devices](docs/devices.png)
+
 ![networkpanda traffic](docs/traffic.png)
+
+![networkpanda threats](docs/threats.png)
 
 ![networkpanda network](docs/network.png)
 
 ![networkpanda timeline](docs/timeline.png)
+
+## Design
+
+The console uses a "phosphor bench" identity: a pine-black ground (`#090D0C`),
+warm bone ink, acid-chartreuse signal (`#C8FF4D`) for primary actions,
+selection and download traffic, and hot coral (`#FF7B59`) for upload traffic.
+Glow is reserved for the mark and live traces, never for text or fields.
+
+- **Type**: Sora for display figures and titles, Archivo for prose and
+  controls, DM Mono only for addresses, rates, timestamps and keycaps. All
+  families are bundled under `assets/fonts/` with their OFL licences.
+- **Mark**: a vector red-panda bench mark (`assets/logo.svg`,
+  `assets/logo-mark.svg`) drawn procedurally in the window chrome and inlined
+  in exported HTML reports.
+- **Layout**: every view has a dedicated compact layout for the 800×600 minimum
+  window (stacked vitals, wrapped chips, responsive topology labels, a narrowed
+  incident brief and two-row top classes) in addition to the 1440×900 desktop
+  composition.
+- **Report**: exported HTML reports share the palette, typography hierarchy
+  and inline logo, and remain fully offline single files.
 
 ## Quick start
 
