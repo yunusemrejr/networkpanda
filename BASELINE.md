@@ -62,16 +62,16 @@ view a dedicated compact layout for the 800×600 minimum window.
 | Aspect | After | How measured |
 | --- | --- | --- |
 | Native+Rust suites | all green — 58 np-app + 43 np-core tests, C capture and C++ ML suites pass | `./scripts/check.sh` exit 0 |
-| Release binary | 16,476,336 bytes | `stat -c %s target/release/networkpanda` |
+| Release binary | 16,485,424 bytes | `stat -c %s target/release/networkpanda` |
 | `./run.sh --demo --json` | exit 0, 0.026 s warm, valid JSON 110,428–110,450 bytes, 17 top-level keys | 3 runs, `python json.load` |
 | `./run.sh --demo --csv` | exit 0, 39 flow rows + header | `/tmp/np_flows.csv` |
 | Screenshots 1440×900 | all 6 views exit 0, exact 1440×900 PNGs in `docs/` | `env -u DISPLAY -u WAYLAND_DISPLAY ./run.sh --demo --view <v> --screenshot docs/<v>.png --delay-ms 2600` |
 | Screenshots 800×600 | all 6 views exit 0, exact 800×600 PNGs | same with `NP_WINDOW_SIZE=800x600` (`.ogpi/final_compact/`) |
 | Exported HTML report | offline single file renders in Chromium with pine palette, inline panda mark and readable tables | previewed via headless Chromium full-page screenshot |
-| Glyph coverage | `↓ ↑` resolved through epaint's `Ubuntu-Light` fallback (bundled fonts lack arrows) | final compact/wide renders show arrows, no tofu boxes |
+| Glyph coverage | `↓ ↑ → ↔` resolved through epaint's bundled `Hack` fallback (Sora/DM Mono lack arrows; Archivo has only ↓ ↑) | final compact/wide renders show arrows, no tofu boxes |
 
 Fixed in this pass: right-rail duplication and evidence truncation on Overview,
-compact topology labels / ML panel collision / 4-column clipping on Network,
+compact Network swapped to a readable topology ledger (name + full ↓↑ rates per device), compact ML shows top classes with full Mbps units, discovery fits all four columns, compact Overview gained explicit Open finding / All findings actions,
 incident title crowding and narrow brief on Timeline, clipped action buttons and
 hidden recommendation on Threats, status-dot clutter across all views, and
 old-palette report CSS. Known pre-existing clippy warning left untouched:

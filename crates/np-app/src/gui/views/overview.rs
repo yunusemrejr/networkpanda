@@ -1070,7 +1070,25 @@ fn draw_attention_panel(
             Pos2::new(content.right(), (footer_rect.top() - 8.0).max(content.top() + 40.0)),
         );
         draw_priority_card(ui, painter, card, snap, state, findings[0], true);
-        draw_panel_footer(ui, painter, footer_rect, &footer_label, false, state, snap, "ov-footer");
+        let gap = 8.0;
+        let open_w = ((footer_rect.width() - gap) * 0.50).floor();
+        let open_rect =
+            Rect::from_min_size(footer_rect.min, Vec2::new(open_w, footer_rect.height()));
+        let all_rect = Rect::from_min_size(
+            Pos2::new(footer_rect.left() + open_w + gap, footer_rect.top()),
+            Vec2::new(footer_rect.width() - open_w - gap, footer_rect.height()),
+        );
+        if draw_footer_button(ui, painter, open_rect, "Open finding", "ov-open-priority") {
+            state.open_finding(findings[0].id.clone(), false);
+        }
+        let all_label = format!("All {} findings", findings.len());
+        if draw_footer_button(ui, painter, all_rect, &all_label, "ov-footer") {
+            state.view = View::Threats;
+            state.threat_search.clear();
+            state.threat_severity = None;
+            state.show_muted_findings = false;
+        }
+        let _ = (footer_label, snap);
         return;
     }
 
@@ -1107,17 +1125,13 @@ fn draw_attention_panel(
     draw_panel_footer(ui, painter, footer_rect, &footer_label, false, state, snap, "ov-footer");
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_panel_footer(
+fn draw_footer_button(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
     label: &str,
-    devices: bool,
-    state: &mut UiState,
-    snap: &Snapshot,
     id: &str,
-) {
+) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let hov = resp.hovered();
     painter.rect_filled(
@@ -1143,13 +1157,13 @@ fn draw_panel_footer(
         StrokeKind::Inside,
     );
     painter.text(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
+        Pos2::new(rect.left() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         w::fit_text(
             painter,
             label,
             &theme::sans_md(11.0),
-            rect.width() - 22.0,
+            rect.width() - 18.0,
         ),
         theme::sans_md(11.0),
         if hov { theme::ACCENT } else { theme::DIM },
@@ -1157,7 +1171,21 @@ fn draw_panel_footer(
     if hov {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if resp.clicked() {
+    resp.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_panel_footer(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    devices: bool,
+    state: &mut UiState,
+    snap: &Snapshot,
+    id: &str,
+) {
+    if draw_footer_button(ui, painter, rect, label, id) {
         if devices {
             state.view = View::Devices;
             state.device_search.clear();
@@ -1323,7 +1351,7 @@ fn draw_priority_card(
     }
     let _ = resp
         .clone()
-        .on_hover_text(format!("Open “{}” in Threats", f.title));
+        .on_hover_text(format!("{}\n\nClick to open in Threats", detail));
     if resp.clicked() {
         state.open_finding(f.id.clone(), false);
     }

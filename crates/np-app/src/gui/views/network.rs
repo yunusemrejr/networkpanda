@@ -21,7 +21,11 @@ pub fn show(
     }
     let compact_view = area.width() < 760.0;
     let gap = if compact_view { 14.0 } else { 24.0 };
-    let bottom_h = (area.height() * 0.25).clamp(126.0, 160.0);
+    let bottom_h = if compact_view {
+        (area.height() * 0.29).clamp(140.0, 168.0)
+    } else {
+        (area.height() * 0.25).clamp(126.0, 160.0)
+    };
     let top_h = (area.height() - bottom_h - gap).max(180.0);
     let bottom_top = area.top() + top_h + gap;
     let bottom_h = (area.bottom() - bottom_top).max(60.0);
@@ -212,6 +216,137 @@ fn draw_topology_node(
     }
 }
 
+/// Compact topology: a readable ledger used when the map column is too
+/// narrow for outward node labels. Every device keeps its risk rule, name and
+/// rate pair without collisions; tapping a row selects it, double-click opens.
+#[allow(clippy::too_many_arguments)]
+fn draw_compact_topology<'a>(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    _snap: &'a Snapshot,
+    state: &mut UiState,
+    gw: Option<&'a Device>,
+    local: Option<&'a Device>,
+    others: &[&'a Device],
+) -> (Option<&'a Device>, usize) {
+    let footer_top = content.bottom() - 24.0;
+    let avail_h = (footer_top - content.top() - 4.0).max(40.0);
+    let mut rows: Vec<(&'a Device, &'static str)> = Vec::new();
+    if let Some(g) = gw {
+        rows.push((g, "gateway"));
+    }
+    if let Some(l) = local {
+        rows.push((l, "this computer"));
+    }
+    for d in others {
+        rows.push((d, ""));
+    }
+    if rows.is_empty() {
+        return (None, 0);
+    }
+    let max_rows = ((avail_h / 19.0).floor() as usize).max(1);
+    let shown = rows.len().min(max_rows);
+    let hidden = rows.len().saturating_sub(shown);
+    let row_h = (avail_h / shown as f32).clamp(19.0, 26.0);
+    let mut hovered = None;
+    let mut y = content.top();
+    for (d, kind) in rows.into_iter().take(shown) {
+        let row = Rect::from_min_size(
+            Pos2::new(content.left(), y),
+            Vec2::new(content.width(), (row_h - 2.0).max(16.0)),
+        );
+        let resp = ui.interact(
+            row,
+            ui.scope_id().with(("topo-ledger", d.ip)),
+            Sense::click(),
+        );
+        let is_hover = resp.hovered();
+        if is_hover {
+            hovered = Some(d);
+        }
+        let selected = state.selected_device == Some(d.ip);
+        let dimmed = state.selected_device.is_some() && !selected;
+        if selected {
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::ACCENT, 18));
+        } else if is_hover {
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::PANEL2, 200));
+        }
+        let rcol = if d.online {
+            theme::risk_color(d.risk_level)
+        } else {
+            theme::FAINT
+        };
+        let rule = Rect::from_min_size(
+            Pos2::new(row.left(), row.top() + 3.0),
+            Vec2::new(2.0, (row.height() - 6.0).max(8.0)),
+        );
+        painter.rect_filled(
+            rule,
+            CornerRadius::ZERO,
+            if dimmed { theme::alpha(rcol, 90) } else { rcol },
+        );
+        let rates = format!("↓ {} ↑ {}", w::mbps(d.down_mbps), w::mbps(d.up_mbps));
+        let rfont = theme::data(9.0);
+        let rw = w::measure(painter, &rates, &rfont);
+        painter.text(
+            Pos2::new(row.right() - 4.0, row.center().y),
+            Align2::RIGHT_CENTER,
+            rates,
+            rfont,
+            if dimmed {
+                theme::alpha(theme::FAINT, 120)
+            } else {
+                theme::FAINT
+            },
+        );
+        let name = if kind.is_empty() {
+            state.device_label(d)
+        } else {
+            format!("{} · {}", kind, state.device_label(d))
+        };
+        let nfont = theme::sans_md(10.5);
+        let ncol = if selected || is_hover {
+            theme::ACCENT
+        } else if dimmed {
+            theme::alpha(theme::DIM, 120)
+        } else {
+            theme::TEXT
+        };
+        painter.text(
+            Pos2::new(row.left() + 10.0, row.center().y),
+            Align2::LEFT_CENTER,
+            w::fit_text(painter, &name, &nfont, (content.width() - rw - 26.0).max(40.0)),
+            nfont,
+            ncol,
+        );
+        if resp.double_clicked() {
+            state.inspect(d.ip);
+        } else if resp.clicked() {
+            state.selected_device = if selected { None } else { Some(d.ip) };
+        }
+        if is_hover {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if d.online {
+            resp.on_hover_text(format!(
+                "{} · {} · {} · risk {:.0} {}\nClick to focus · double-click to open",
+                state.device_label(d),
+                d.ip,
+                if d.device_type.is_empty() {
+                    "unknown"
+                } else {
+                    &d.device_type
+                },
+                d.risk,
+                d.risk_level.label()
+            ));
+        }
+        y += row_h;
+    }
+    (hovered, hidden)
+}
+
 fn draw_map(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -278,9 +413,18 @@ fn draw_map(
         .max(0.5);
 
     let compact = content.width() < 330.0;
+    let bottom = content.bottom();
+    let focus_ip = state.selected_device;
+    let mut hovered_node: Option<&Device> = None;
+    let more: usize;
+    if compact {
+        let (hovered, hidden) =
+            draw_compact_topology(ui, painter, content, snap, state, gw, local, &others);
+        hovered_node = hovered;
+        more = hidden;
+    } else {
     let cx = content.center().x;
     let top = content.top();
-    let bottom = content.bottom();
     let footer_h = 24.0;
     let map_bottom = bottom - footer_h;
     let h = (map_bottom - top).max(80.0);
@@ -295,6 +439,7 @@ fn draw_map(
     let max_others = rows_cap * 2;
     let shown = others.len().min(max_others);
     let rows = shown.div_ceil(2).max(1);
+    more = others.len().saturating_sub(shown);
     let y_start = top + 62.0;
     let y_end = (map_bottom - 24.0).max(y_start + 10.0);
     let spacing = if rows > 1 {
@@ -303,7 +448,6 @@ fn draw_map(
         0.0
     };
     let hub = gw_pos.or(local_pos);
-    let focus_ip = state.selected_device;
 
     let mut positions: Vec<(Pos2, &Device, bool, bool)> = Vec::new();
     if let (Some(g), Some(pos)) = (gw, gw_pos) {
@@ -389,14 +533,11 @@ fn draw_map(
         positions.push((pos, d, true, false));
     }
 
-    let more = others.len().saturating_sub(shown);
     let label_max = if compact {
         ((content.width() * 0.5) - col_off - 6.0).clamp(48.0, 70.0)
     } else {
         ((content.width() * 0.5) - col_off - 22.0).clamp(52.0, 118.0)
     };
-    let mut hovered_node: Option<&Device> = None;
-
     for (idx, (pos, d, is_side, is_gw)) in positions.iter().enumerate() {
         let rcol = if d.online {
             theme::risk_color(d.risk_level)
@@ -576,6 +717,8 @@ fn draw_map(
                 d.risk_level.label()
             ));
         }
+    }
+
     }
 
     // Footer: legend or the focused device summary.
@@ -966,7 +1109,7 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
         );
     }
 
-    let mut y = top + if compact { 32.0 } else { 40.0 };
+    let mut y = top + if compact { 29.0 } else { 40.0 };
     let models = [
         ("Flow classifier", ml.flow_trees, ml.flow_train_acc, theme::ACCENT),
         (
@@ -977,7 +1120,7 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
         ),
     ];
     if compact {
-        let row_h = 18.0;
+        let row_h = 17.0;
         for (name, trees, acc, _col) in models {
             if y + row_h > content.bottom() {
                 break;
@@ -1053,33 +1196,47 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
             stats_font,
             theme::FAINT,
         );
+        if compact {
+            y += 14.0;
+        }
     }
 
     let mut classes: Vec<&np_core::model::ClassTotal> =
         snap.class_totals.iter().filter(|c| c.bytes > 0).collect();
     classes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
     if compact {
-        let row_h = 21.0;
-        let list_top = y + 34.0;
+        let row_h = 16.0;
+        let caption_y = y + 2.0;
+        let list_top = y + 16.0;
         if !classes.is_empty() && list_top + row_h <= content.bottom() {
             w::caption(
                 painter,
-                Pos2::new(left, y + 21.0),
+                Pos2::new(left, caption_y),
                 "Top classes by traffic",
                 theme::FAINT,
             );
             let max_rows = (((content.bottom() - list_top) / row_h).floor() as usize)
-                .clamp(1, 6)
+                .clamp(1, 8)
                 .min(classes.len());
+            if max_rows < classes.len() {
+                let hidden_txt = format!("+{} more", classes.len() - max_rows);
+                painter.text(
+                    Pos2::new(right, caption_y),
+                    Align2::RIGHT_TOP,
+                    hidden_txt,
+                    theme::sans(9.5),
+                    theme::FAINT,
+                );
+            }
             let max_bytes = classes.first().map(|c| c.bytes).unwrap_or(1).max(1);
             for (idx, c) in classes.iter().take(max_rows).enumerate() {
                 let cy = list_top + idx as f32 * row_h;
                 let value = format!(
-                    "{} · {}",
+                    "{} · {} Mbps",
                     w::human_bytes(c.bytes),
                     w::mbps(c.rate_mbps)
                 );
-                let vfont = theme::sans(10.0);
+                let vfont = theme::sans(9.5);
                 let vw = w::measure(painter, &value, &vfont);
                 let col = theme::class_color(&c.label);
                 painter.text(
@@ -1102,8 +1259,8 @@ fn draw_ml(painter: &egui::Painter, rect: Rect, snap: &Snapshot, ml_rate: f32) {
                     theme::FAINT,
                 );
                 let track = Rect::from_min_size(
-                    Pos2::new(left, cy + 14.5),
-                    Vec2::new(content.width(), 3.0),
+                    Pos2::new(left, cy + 12.0),
+                    Vec2::new(content.width(), 2.0),
                 );
                 painter.rect_filled(track, CornerRadius::ZERO, theme::alpha(theme::GRID, 230));
                 let frac = (c.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0);
@@ -1215,7 +1372,8 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
     };
     let top = content.top();
     let bottom = content.bottom();
-    let row_step = if compact { 18.0 } else { 20.0 };
+    let row_step = if compact { 16.5 } else { 20.0 };
+    let first_y = top + if compact { 19.0 } else { 22.0 };
 
     // Col 1: subnets
     w::caption(
@@ -1224,7 +1382,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         "Local subnets",
         theme::FAINT,
     );
-    let mut y = top + 22.0;
+    let mut y = first_y;
     if snap.scan.subnets.is_empty() {
         painter.text(
             Pos2::new(cols[0], y),
@@ -1276,7 +1434,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         .map(|((label, _ip), (bytes, class))| (label, bytes, class))
         .collect();
     peers.sort_by_key(|b| std::cmp::Reverse(b.1));
-    y = top + 22.0;
+    y = first_y;
     if peers.is_empty() {
         painter.text(
             Pos2::new(cols[1], y),
@@ -1286,7 +1444,8 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
             theme::FAINT,
         );
     } else {
-        for (label, bytes, _class) in peers.iter().take(5) {
+        let max_peers = if compact { 4 } else { 5 };
+        for (label, bytes, _class) in peers.iter().take(max_peers) {
             if y + 16.0 > bottom {
                 break;
             }
@@ -1322,7 +1481,7 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
 
     // Col 3: notes / errors.
     w::caption(painter, Pos2::new(cols[2], top), "Scan notes", theme::FAINT);
-    y = top + 22.0;
+    y = first_y;
     if snap.scan.notes.is_empty() && snap.scan.last_error.is_none() {
         painter.text(
             Pos2::new(cols[2], y),
@@ -1412,9 +1571,10 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
     }
     let mut items: Vec<(String, u32)> = counts.into_iter().collect();
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    y = top + 22.0;
+    y = first_y;
     if !items.is_empty() {
-        for (method, count) in items.iter().take(5) {
+        let max_items = if compact { 4 } else { 5 };
+        for (method, count) in items.iter().take(max_items) {
             if y + 16.0 > bottom {
                 break;
             }

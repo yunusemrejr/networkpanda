@@ -230,19 +230,6 @@ pub fn window_icon() -> Option<Arc<egui::IconData>> {
     }))
 }
 
-/// A small square texture-friendly color for the mark tile when needed.
-pub fn mark_on_tile(painter: &Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, egui::CornerRadius::same(6), theme::PANEL);
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::same(6),
-        Stroke::new(1.0, theme::BORDER),
-        egui::StrokeKind::Inside,
-    );
-    let c = rect.center();
-    draw_logo_mark(painter, c, rect.width() * 0.72);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

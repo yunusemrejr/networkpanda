@@ -201,10 +201,12 @@ pub fn install_fonts(ctx: &Context) {
         .font_data
         .insert("np_dm_mono_md".to_owned(), Arc::new(dm_mono_medium));
 
-    // `Ubuntu-Light` is epaint's bundled symbol fallback and carries arrows
-    // (↓ ↑ → ↔) that Archivo, Sora and DM Mono do not define. Emoji/icon
-    // faces stay after it so text symbols render as glyphs, not colour emoji.
+    // Archivo carries ↓ ↑, but Sora and DM Mono do not; epaint's bundled
+    // `Hack` covers all four arrows (↓ ↑ → ↔) and `Ubuntu-Light` covers √
+    // and friends. Emoji/icon faces stay after them so symbol text renders as
+    // glyphs, not colour emoji.
     let fallbacks: Vec<String> = [
+        "Hack",
         "Ubuntu-Light",
         "NotoEmoji-Regular",
         "emoji-icon-font",
