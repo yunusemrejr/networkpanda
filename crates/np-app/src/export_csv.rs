@@ -60,8 +60,8 @@ mod tests {
     use np_core::model::FlowView;
 
     fn dummy_snap() -> Snapshot {
-        let mut s = Snapshot::default();
-        s.flows = vec![FlowView {
+        Snapshot {
+            flows: vec![FlowView {
             id: 7,
             src_ip: "10.0.0.5".parse().unwrap(),
             dst_ip: "93.184.216.34".parse().unwrap(),
@@ -91,8 +91,9 @@ mod tests {
             tcp_flags: 0,
             scan_like: false,
             own_scan: false,
-        }];
-        s
+        }],
+            ..Default::default()
+        }
     }
 
     #[test]

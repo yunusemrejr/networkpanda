@@ -200,7 +200,8 @@ crates/np-core/        parser/capture bridge, analyzer, scanner, JSON model
 crates/np-app/         egui console + CLI binary (`networkpanda`)
 c/                     C11 packet capture/parser + tests
 cpp/                   C++17 ML engine + tests
-assets/fonts/          bundled Archivo fonts (SIL OFL)
+assets/fonts/          bundled Archivo, Sora, DM Mono + their SIL OFL texts
+assets/                panda logo SVG/PNG and window icon sizes
 scripts/check.sh       build + run all native and Rust test suites
 docs/                  screenshots
 ```

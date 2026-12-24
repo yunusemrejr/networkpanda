@@ -61,7 +61,7 @@ view a dedicated compact layout for the 800×600 minimum window.
 
 | Aspect | After | How measured |
 | --- | --- | --- |
-| Native+Rust suites | all green — 58 np-app + 43 np-core tests, C capture and C++ ML suites pass | `./scripts/check.sh` exit 0 |
+| Native+Rust suites | all green — 58 np-app + 43 np-core tests in the local tree (clean checkout: 58 + 40; three core tests belong to preserved unstaged analyzer edits), C capture and C++ ML suites pass | `./scripts/check.sh` exit 0; clean worktree `cargo test --workspace && cargo build --release -p np-app` |
 | Release binary | 16,485,424 bytes | `stat -c %s target/release/networkpanda` |
 | `./run.sh --demo --json` | exit 0, 0.026 s warm, valid JSON 110,428–110,450 bytes, 17 top-level keys | 3 runs, `python json.load` |
 | `./run.sh --demo --csv` | exit 0, 39 flow rows + header | `/tmp/np_flows.csv` |
@@ -74,5 +74,4 @@ Fixed in this pass: right-rail duplication and evidence truncation on Overview,
 compact Network swapped to a readable topology ledger (name + full ↓↑ rates per device), compact ML shows top classes with full Mbps units, discovery fits all four columns, compact Overview gained explicit Open finding / All findings actions,
 incident title crowding and narrow brief on Timeline, clipped action buttons and
 hidden recommendation on Threats, status-dot clutter across all views, and
-old-palette report CSS. Known pre-existing clippy warning left untouched:
-`export_csv.rs` test snapshot initializer.
+old-palette report CSS. `cargo clippy --workspace --all-targets` is clean.
