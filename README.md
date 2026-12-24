@@ -91,23 +91,26 @@ when no display is available (useful for servers and CI screenshots).
   Packets/Age, filter by class chips and scope (All/Active/Outbound/Inbound/LAN),
   and search across IPs, ports, hosts, protocols and classes.
 - **Devices**: sort by Risk/Traffic/Name/IP, search names/aliases/IPs/vendors,
-  rename any device with a local alias, jump to its flows, copy its IP, and
-  click its top flows to open the inspector. `Open finding` jumps straight to
-  the finding detail.
+  rename any device with a local alias, jump to its flows or its own Timeline,
+  copy its IP, and click its top flows to open the inspector. `Open finding`
+  jumps straight to the finding detail.
 - **Threats**: search evidence, filter by severity, mute/unmute findings (muted
   findings stay under the Muted chip), copy a finding brief, open the affected
   device, or click a related flow to inspect it in Traffic.
 - **Network**: traffic-weighted topology with risk halos, cursor focus and
   double-click to inspect a device, scan start/cancel, ML engine status and a
   four-column discovery band.
-- **Timeline**: filter by All / Threats / Devices / Scans / Resolved and open
-  the linked finding or device from the incident brief.
+- **Timeline**: filter by All / Threats / Devices / Scans / Resolved, scope
+  activity to one device from *Devices → Timeline* (the device bar stays until
+  *Show all devices*), and open the linked finding or device from the incident
+  brief.
 
 Keys: `1`–`6` switch views, `S` starts a discovery scan, `Ctrl+K` opens the
 command palette, `/` focuses the current search, `Space` pauses/resumes live
-data, `?` opens help, `Esc` clears the selected flow, filters or selection.
+data, `Ctrl` + `=`/`−`/`0` zooms the interface 80–150% or resets it, `?` opens
+help, `Esc` clears the selected flow, filters or selection.
 
-Device aliases and muted findings are saved locally in
+Device aliases, muted findings and interface zoom are saved locally in
 `${XDG_CONFIG_HOME:-~/.config}/networkpanda/profile.json` (override with
 `NP_PROFILE`). They never leave your machine.
 
@@ -141,7 +144,8 @@ OPTIONS:
 
 KEYS:
     1-6 views   S scan network   / search   Ctrl K command palette
-    Space pause live view   ? help   Esc clear flow/filter/selection
+    Space pause live view   Ctrl +/-/0 zoom   ? help
+    Esc clear flow/filter/selection
 ```
 
 Headless examples:
@@ -188,7 +192,10 @@ network without needing a display or capture privileges.
   fallback.
 - **Console** (`crates/np-app`): an egui/eframe desktop UI painted directly for
   crisp, low-text operational views. The `Backend` trait separates the
-  simulated preview from the live/replay engine.
+  simulated preview from the live/replay engine. The shell is split into
+  `gui/mod.rs` (state, actions, dispatch), `gui/shell.rs` (sidebar, header,
+  banners, toast), `gui/overlays.rs` (help, rename), `gui/theme.rs`,
+  `gui/brand.rs` and `gui/views/`.
 
 The entire unsafe FFI boundary lives in `crates/np-core/src/ffi.rs`.
 
@@ -220,7 +227,9 @@ classification, anomaly scoring and ML self-test. Rust tests cover the FFI
 wrappers, scanner helpers, the local probe path, cumulative totals across flow
 eviction, DNS-window expiry, finding resolution archives and risk deltas, plus
 GUI helpers for traffic filtering/sorting, flow detail text, palette search,
-topology math, profile persistence and offline report export.
+topology math, profile persistence (including zoom and legacy JSON),
+device-scoped timeline filtering, command palette actions and offline report
+export.
 
 ## Privacy and safety
 

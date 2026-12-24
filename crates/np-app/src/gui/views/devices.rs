@@ -670,9 +670,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     // Quick actions.
     let ctx = ui.ctx().clone();
     let action_y = top + 108.0 + chips_extra;
-    let rename_rect = Rect::from_min_size(Pos2::new(left, action_y), Vec2::new(68.0, 24.0));
-    let flows_rect = Rect::from_min_size(Pos2::new(left + 74.0, action_y), Vec2::new(88.0, 24.0));
-    let copy_rect = Rect::from_min_size(Pos2::new(left + 168.0, action_y), Vec2::new(66.0, 24.0));
+    let rename_rect = Rect::from_min_size(Pos2::new(left, action_y), Vec2::new(60.0, 24.0));
+    let flows_rect = Rect::from_min_size(Pos2::new(left + 65.0, action_y), Vec2::new(80.0, 24.0));
+    let timeline_rect =
+        Rect::from_min_size(Pos2::new(left + 150.0, action_y), Vec2::new(66.0, 24.0));
+    let copy_rect = Rect::from_min_size(Pos2::new(left + 221.0, action_y), Vec2::new(58.0, 24.0));
     if device_action_button(
         ui,
         &painter,
@@ -698,6 +700,17 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         state.traffic_scope = crate::gui::TrafficScope::All;
         state.traffic_search = d.ip.to_string();
         state.view = View::Traffic;
+    }
+    if device_action_button(
+        ui,
+        &painter,
+        timeline_rect,
+        "Timeline",
+        "dev-open-timeline",
+        false,
+        theme::ACCENT,
+    ) {
+        state.open_device_timeline(d.ip);
     }
     if device_action_button(
         ui,

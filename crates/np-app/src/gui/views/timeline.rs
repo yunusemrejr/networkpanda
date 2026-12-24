@@ -9,6 +9,7 @@ use eframe::egui::{
     Ui, UiBuilder, Vec2,
 };
 use np_core::model::{Device, EventItem, Finding, Snapshot};
+use std::net::Ipv4Addr;
 
 fn event_key(ev: &EventItem) -> String {
     format!(
@@ -30,6 +31,10 @@ fn latest_scan_event(snap: &Snapshot) -> Option<&EventItem> {
 
 fn is_threat_event(ev: &EventItem) -> bool {
     ev.kind != "resolved" && ev.finding_id.is_some()
+}
+
+fn matches_device(ev: &EventItem, device: Option<Ipv4Addr>) -> bool {
+    device.is_none_or(|ip| ev.device_ip == Some(ip))
 }
 
 fn matches_lens(ev: &EventItem, lens: TimelineLens) -> bool {
@@ -126,10 +131,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     // ---- Lens band ----
     let lens_h = 30.0_f32;
     let lens_rect = Rect::from_min_size(area.min, Vec2::new(area.width(), lens_h));
+    let device_filter = state.timeline_device;
     let counts = |lens: TimelineLens| -> usize {
         snap.events
             .iter()
-            .filter(|ev| matches_lens(ev, lens))
+            .filter(|ev| matches_lens(ev, lens) && matches_device(ev, device_filter))
             .count()
     };
     let mut chosen_lens: Option<TimelineLens> = None;
@@ -202,8 +208,78 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         );
     }
 
+    // ---- Device filter bar (present after "Timeline" from a device) ----
+    let mut clear_device_filter = false;
+    if let Some(ip) = device_filter {
+        let frect = Rect::from_min_size(
+            Pos2::new(area.left(), area.top() + lens_h + 6.0),
+            Vec2::new(area.width(), 24.0),
+        );
+        let resp = ui.interact(
+            frect,
+            ui.scope_id().with("tl-device-filter"),
+            Sense::click(),
+        );
+        let hov = resp.hovered();
+        painter.rect_filled(frect, egui::CornerRadius::same(3), theme::PANEL);
+        painter.rect_stroke(
+            frect,
+            egui::CornerRadius::same(3),
+            Stroke::new(
+                1.0,
+                if hov {
+                    theme::alpha(theme::ACCENT, 180)
+                } else {
+                    theme::BORDER
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(frect.left(), frect.top() + 2.0),
+                Vec2::new(2.0, frect.height() - 4.0),
+            ),
+            egui::CornerRadius::ZERO,
+            theme::ACCENT,
+        );
+        let device = snap.devices.iter().find(|d| d.ip == ip);
+        let name = device
+            .map(|d| state.device_label(d))
+            .unwrap_or_else(|| ip.to_string());
+        let prefix = format!("Device timeline · {} · {}", name, ip);
+        let clear_label = "Show all devices";
+        let clear_font = theme::sans_md(10.0);
+        let cw = w::measure(&painter, clear_label, &clear_font);
+        let text_font = theme::sans_md(11.0);
+        painter.text(
+            Pos2::new(frect.left() + 10.0, frect.center().y),
+            Align2::LEFT_CENTER,
+            w::fit_text(&painter, &prefix, &text_font, (frect.width() - cw - 40.0).max(60.0)),
+            text_font,
+            theme::TEXT,
+        );
+        painter.text(
+            Pos2::new(frect.right() - 10.0, frect.center().y),
+            Align2::RIGHT_CENTER,
+            clear_label,
+            clear_font,
+            if hov { theme::ACCENT } else { theme::DIM },
+        );
+        if hov {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clear_device_filter = true;
+        }
+    }
+    if clear_device_filter {
+        state.timeline_device = None;
+        state.selected_event = None;
+    }
+
     // ---- Columns ----
-    let top = area.top() + lens_h + 12.0;
+    let top = area.top() + lens_h + 12.0 + if device_filter.is_some() { 30.0 } else { 0.0 };
     let body_h = (area.bottom() - top).max(120.0);
     let compact = area.width() < 760.0;
     let gap = if compact { 14.0 } else { 24.0 };
@@ -222,7 +298,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let mut events: Vec<&EventItem> = snap
         .events
         .iter()
-        .filter(|ev| matches_lens(ev, state.timeline_lens))
+        .filter(|ev| matches_lens(ev, state.timeline_lens) && matches_device(ev, device_filter))
         .collect();
     events.sort_by(|a, b| {
         b.t.partial_cmp(&a.t)
@@ -230,7 +306,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
     });
 
-    let header_meta = format!("{} shown · {} total", events.len(), snap.events.len());
+    let header_meta = if device_filter.is_some() {
+        format!("{} for device · {} total", events.len(), snap.events.len())
+    } else {
+        format!("{} shown · {} total", events.len(), snap.events.len())
+    };
     let l_content = w::panel_with_header(
         &painter,
         list_rect,
@@ -246,10 +326,21 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let mut pick_event: Option<String> = None;
     if events.is_empty() {
         let c = l_content.center();
+        let (empty_title, empty_hint) = if device_filter.is_some() {
+            (
+                "No events for this device",
+                "Clear the device filter above to see network-wide activity.",
+            )
+        } else {
+            (
+                "No events in this lens",
+                "Choose All or start a scan to generate activity.",
+            )
+        };
         painter.text(
             Pos2::new(c.x, c.y - 4.0),
             Align2::CENTER_CENTER,
-            "No events in this lens",
+            empty_title,
             theme::sans_sb(13.0),
             theme::TEXT,
         );
@@ -258,7 +349,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::CENTER_CENTER,
             w::fit_text(
                 &painter,
-                "Choose All or start a scan to generate activity.",
+                empty_hint,
                 &theme::sans(11.5),
                 l_content.width() - 20.0,
             ),
@@ -1034,4 +1125,29 @@ mod tests {
         assert_eq!(View::Timeline.index(), 5);
         assert_eq!(View::Timeline.name(), "Timeline");
     }
+    #[test]
+    fn device_filter_keeps_only_that_devices_events() {
+        let backend = PreviewBackend::new();
+        let snap = backend.snapshot();
+        let target = snap
+            .devices
+            .iter()
+            .find(|d| snap.events.iter().any(|ev| ev.device_ip == Some(d.ip)))
+            .map(|d| d.ip)
+            .expect("demo has at least one device event");
+        assert!(snap.events.iter().any(|ev| matches_device(ev, Some(target))));
+        assert!(matches_device(&snap.events[0], None));
+        for ev in &snap.events {
+            let kept = matches_device(ev, Some(target));
+            assert_eq!(kept, ev.device_ip == Some(target));
+        }
+        let filtered = snap
+            .events
+            .iter()
+            .filter(|ev| matches_lens(ev, TimelineLens::All) && matches_device(ev, Some(target)))
+            .count();
+        assert!(filtered >= 1);
+        assert!(filtered < snap.events.len());
+    }
+
 }

@@ -57,15 +57,19 @@ Re-verified after final edits: paused-demo idle CPU 0.00% average over 60 s pids
 This pass replaced the plum/teal console skin with the pine-black "phosphor
 bench" identity, bundled Sora + Archivo + DM Mono, added the vector panda mark
 (window chrome, favicon-style assets, exported report header), and gave every
-view a dedicated compact layout for the 800×600 minimum window.
+view a dedicated compact layout for the 800×600 minimum window. A follow-up
+component pass added saved interface zoom (80–150%, Ctrl +/-/0), device-scoped
+Timeline filtering from Devices (with a clearable device bar), and split the
+2,327-line `gui/mod.rs` into `mod.rs` (1,294), `shell.rs` (870) and
+`overlays.rs` (177).
 
 | Aspect | After | How measured |
 | --- | --- | --- |
-| Native+Rust suites | all green — 58 np-app + 43 np-core tests in the local tree (clean checkout: 58 + 40; three core tests belong to preserved unstaged analyzer edits), C capture and C++ ML suites pass | `./scripts/check.sh` exit 0; clean worktree `cargo test --workspace && cargo build --release -p np-app` |
-| Release binary | 16,485,424 bytes | `stat -c %s target/release/networkpanda` |
+| Native+Rust suites | all green — 61 np-app + 43 np-core tests in the local tree (clean checkout: 61 + 40; three core tests belong to preserved unstaged analyzer edits), C capture and C++ ML suites pass | `./scripts/check.sh` exit 0; clean worktree `cargo test --workspace && cargo build --release -p np-app` |
+| Release binary | 16,494,000 bytes (clean checkout build) | `stat -c %s target/release/networkpanda` |
 | `./run.sh --demo --json` | exit 0, 0.026 s warm, valid JSON 110,428–110,450 bytes, 17 top-level keys | 3 runs, `python json.load` |
 | `./run.sh --demo --csv` | exit 0, 39 flow rows + header | `/tmp/np_flows.csv` |
-| Screenshots 1440×900 | all 6 views exit 0, exact 1440×900 PNGs in `docs/` | `env -u DISPLAY -u WAYLAND_DISPLAY ./run.sh --demo --view <v> --screenshot docs/<v>.png --delay-ms 2600` |
+| Screenshots 1440×900 | all 6 views exit 0, exact 1440×900 PNGs in `docs/` (recaptured from the clean checkout binary) | `env -u DISPLAY -u WAYLAND_DISPLAY ./run.sh --demo --view <v> --screenshot docs/<v>.png --delay-ms 2600` |
 | Screenshots 800×600 | all 6 views exit 0, exact 800×600 PNGs | same with `NP_WINDOW_SIZE=800x600` (`.ogpi/final_compact/`) |
 | Exported HTML report | offline single file renders in Chromium with pine palette, inline panda mark and readable tables | previewed via headless Chromium full-page screenshot |
 | Glyph coverage | `↓ ↑ → ↔` resolved through epaint's bundled `Hack` fallback (Sora/DM Mono lack arrows; Archivo has only ↓ ↑) | final compact/wide renders show arrows, no tofu boxes |

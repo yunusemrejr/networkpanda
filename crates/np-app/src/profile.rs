@@ -9,12 +9,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub const UI_ZOOM_MIN_PCT: u16 = 80;
+pub const UI_ZOOM_MAX_PCT: u16 = 150;
+pub const UI_ZOOM_STEP_PCT: u16 = 10;
+
+fn default_ui_zoom_pct() -> u16 {
+    100
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileData {
     #[serde(default)]
     pub device_names: BTreeMap<String, String>,
     #[serde(default)]
     pub muted_findings: BTreeSet<String>,
+    #[serde(default = "default_ui_zoom_pct")]
+    pub ui_zoom_pct: u16,
+}
+
+impl Default for ProfileData {
+    fn default() -> Self {
+        Self {
+            device_names: BTreeMap::new(),
+            muted_findings: BTreeSet::new(),
+            ui_zoom_pct: default_ui_zoom_pct(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +97,37 @@ impl Profile {
             }
         }
         profile
+    }
+
+    /// Bounded interface zoom percentage persisted with the profile.
+    pub fn ui_zoom_pct(&self) -> u16 {
+        self.data.ui_zoom_pct.clamp(UI_ZOOM_MIN_PCT, UI_ZOOM_MAX_PCT)
+    }
+
+    pub fn ui_zoom_factor(&self) -> f32 {
+        self.ui_zoom_pct() as f32 / 100.0
+    }
+
+    pub fn set_ui_zoom_pct(&mut self, pct: u16) -> bool {
+        let next = pct.clamp(UI_ZOOM_MIN_PCT, UI_ZOOM_MAX_PCT);
+        if next != self.data.ui_zoom_pct {
+            self.data.ui_zoom_pct = next;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Step zoom by `delta` percentage points, clamped to the supported range.
+    pub fn adjust_ui_zoom(&mut self, delta: i16) -> bool {
+        let cur = self.ui_zoom_pct() as i16;
+        let next = (cur + delta).clamp(UI_ZOOM_MIN_PCT as i16, UI_ZOOM_MAX_PCT as i16) as u16;
+        self.set_ui_zoom_pct(next)
+    }
+
+    pub fn reset_ui_zoom(&mut self) -> bool {
+        self.set_ui_zoom_pct(100)
     }
 
     pub fn custom_name(&self, ip: Ipv4Addr) -> Option<&str> {
@@ -263,6 +314,57 @@ mod tests {
         let long = "x".repeat(100);
         p.set_device_name(ip, &long);
         assert_eq!(p.custom_name(ip).unwrap().chars().count(), 64);
+    }
+
+    #[test]
+    fn zoom_is_bounded_persisted_and_resets() {
+        let path = temp_path("zoom");
+        let mut p = Profile::load_from(path.clone());
+        assert_eq!(p.ui_zoom_pct(), 100);
+        assert!((p.ui_zoom_factor() - 1.0).abs() < f32::EPSILON);
+        assert!(!p.dirty);
+        assert!(p.adjust_ui_zoom(UI_ZOOM_STEP_PCT as i16));
+        assert_eq!(p.ui_zoom_pct(), 110);
+        assert!(p.dirty);
+        assert!(p.save_if_dirty().unwrap().is_ok());
+        let loaded = Profile::load_from(path.clone());
+        assert_eq!(loaded.ui_zoom_pct(), 110);
+        assert!((loaded.ui_zoom_factor() - 1.1).abs() < 0.001);
+        let mut clamped = loaded;
+        assert!(clamped.adjust_ui_zoom(1000));
+        assert_eq!(clamped.ui_zoom_pct(), UI_ZOOM_MAX_PCT);
+        assert!(!clamped.adjust_ui_zoom(10));
+        assert!(clamped.adjust_ui_zoom(-1000));
+        assert_eq!(clamped.ui_zoom_pct(), UI_ZOOM_MIN_PCT);
+        assert!(clamped.reset_ui_zoom());
+        assert_eq!(clamped.ui_zoom_pct(), 100);
+        assert!(!clamped.reset_ui_zoom());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_profile_keeps_names_and_mutes_while_adding_zoom() {
+        let path = temp_path("old-format");
+        std::fs::write(
+            &path,
+            r#"{"device_names":{"192.168.1.20":"Living room TV"},"muted_findings":["scan:192.168.1.20"]}"#,
+        )
+        .unwrap();
+        let mut p = Profile::load_from(path.clone());
+        assert!(p.load_error.is_none());
+        assert_eq!(p.ui_zoom_pct(), 100);
+        assert_eq!(p.custom_name(Ipv4Addr::new(192, 168, 1, 20)), Some("Living room TV"));
+        assert!(p.is_finding_muted("scan:192.168.1.20"));
+        assert!(p.adjust_ui_zoom(UI_ZOOM_STEP_PCT as i16));
+        assert!(p.save_if_dirty().unwrap().is_ok());
+
+        let reloaded = Profile::load_from(path.clone());
+        assert!(reloaded.load_error.is_none());
+        assert_eq!(reloaded.ui_zoom_pct(), 110);
+        assert_eq!(reloaded.custom_name(Ipv4Addr::new(192, 168, 1, 20)), Some("Living room TV"));
+        assert!(reloaded.is_finding_muted("scan:192.168.1.20"));
+        assert_eq!(reloaded.data, p.data);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
