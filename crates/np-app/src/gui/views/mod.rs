@@ -3,6 +3,7 @@
 pub mod devices;
 pub mod network;
 pub mod overview;
+pub mod patterns;
 pub mod threats;
 pub mod timeline;
 pub mod traffic;

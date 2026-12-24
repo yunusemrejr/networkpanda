@@ -77,6 +77,7 @@ fn action_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
         View::Threats,
         View::Network,
         View::Timeline,
+        View::Patterns,
     ] {
         hits.push(PaletteHit {
             kind: "VIEW",

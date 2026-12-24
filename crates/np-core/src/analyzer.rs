@@ -3,6 +3,7 @@
 
 use crate::ffi::{self, AnomalyDetector, DeviceObs, FlowFeatures, MlEngine, Packet};
 use crate::model::*;
+use crate::patterns::{self, DeviceContext, PatternTracker};
 use crate::scanner::{self, InterfaceInfo, ScanReport};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -843,6 +844,11 @@ pub struct Analyzer {
     own_scan_active: bool,
     own_scan_started: f64,
     own_scan_until: f64,
+    pattern_tracker: PatternTracker,
+    class_history: VecDeque<ClassHistorySample>,
+    last_class_sample: f64,
+    cached_interfaces: Vec<InterfaceStat>,
+    last_iface_poll: f64,
 }
 
 impl Analyzer {
@@ -901,6 +907,11 @@ impl Analyzer {
             own_scan_active: false,
             own_scan_started: 0.0,
             own_scan_until: 0.0,
+            pattern_tracker: PatternTracker::new(),
+            class_history: VecDeque::new(),
+            last_class_sample: 0.0,
+            cached_interfaces: Vec::new(),
+            last_iface_poll: 0.0,
         };
         a.seed_initial_devices(now);
         a
@@ -2856,6 +2867,21 @@ impl Analyzer {
                 *class_rate.entry(f.class_id).or_insert(0.0) += rate;
             }
             let peer_label = f.app_name().unwrap_or("").to_owned();
+            let svc = if peer_label.is_empty() {
+                None
+            } else {
+                patterns::identify_service(&peer_label)
+            };
+            let (rhythm, _) = patterns::classify_rhythm(
+                f.packets,
+                f.bytes,
+                (f.last_ts - f.first_ts).max(0.0),
+                f.ia_count,
+                f.ia_mean,
+                f.ia_m2,
+                rate,
+                !f.own_scan && (f.scan_like || f.is_syn_only()),
+            );
             let view = FlowView {
                 id: f.id,
                 src_ip: f.init_src_ip,
@@ -2893,6 +2919,9 @@ impl Analyzer {
                 tcp_flags: f.tcp_flags_seen,
                 scan_like: !f.own_scan && (f.scan_like || f.is_syn_only()),
                 own_scan: f.own_scan,
+                service_owner: svc.map(|s| s.owner.to_owned()),
+                service_role: svc.map(|s| s.role.to_owned()),
+                rhythm: rhythm.to_owned(),
             };
             flow_rows.push(FlowRow {
                 view,
@@ -3026,6 +3055,8 @@ impl Analyzer {
                 finding_ids: dev.finding_ids.clone(),
                 top_finding: dev.top_finding.clone(),
                 recommendation: dev.recommendation.clone(),
+                owner_hint: patterns::owner_hint_from_hostname(dev.hostname.as_deref()),
+                dominant_rhythm: None,
             });
         }
         devices.sort_by(|a, b| {
@@ -3222,6 +3253,55 @@ impl Analyzer {
             }
         }
 
+        if self.last_iface_poll == 0.0 || now - self.last_iface_poll >= 2.0 {
+            self.cached_interfaces = scanner::list_interface_stats();
+            self.last_iface_poll = now;
+        }
+        // Fill per-device dominant rhythm from active flows.
+        let mut dev_rhythms: HashMap<Ipv4Addr, HashMap<String, u32>> = HashMap::new();
+        for f in &flows {
+            if !f.rhythm.is_empty() {
+                *dev_rhythms.entry(f.device_ip).or_default().entry(f.rhythm.clone()).or_insert(0) += 1;
+            }
+        }
+        for d in &mut devices {
+            if let Some(m) = dev_rhythms.get(&d.ip) {
+                d.dominant_rhythm = m.iter().max_by_key(|(_, c)| *c).map(|(k, _)| k.clone());
+            }
+        }
+        let frequency_buckets = patterns::build_frequency_buckets(&flows);
+        if self.last_class_sample == 0.0 || now - self.last_class_sample >= 1.0 {
+            self.last_class_sample = now;
+            let classes: Vec<(String, f32)> = class_totals
+                .iter()
+                .take(8)
+                .map(|c| (c.label.clone(), c.rate_mbps))
+                .collect();
+            self.class_history.push_back(ClassHistorySample { t: now, classes });
+            while self.class_history.len() > 120 {
+                self.class_history.pop_front();
+            }
+        }
+        let dev_ctxs: Vec<DeviceContext> = devices
+            .iter()
+            .map(|d| DeviceContext {
+                ip: d.ip,
+                name: d.display_name.clone(),
+                device_type: d.device_type.clone(),
+                owner_hint: d.owner_hint.clone(),
+                is_local: d.is_local,
+            })
+            .collect();
+        let detected_patterns = self.pattern_tracker.build_patterns(
+            now,
+            &dev_ctxs,
+            &flows,
+            &findings_sorted,
+            &self.cached_interfaces,
+            &capture.mode,
+            capture.iface.as_deref(),
+        );
+
         let device_count = devices.len();
         let _ = (flow_rows.len(), max_flows, self.seed);
 
@@ -3264,6 +3344,10 @@ impl Analyzer {
             events,
             simulated: false,
             status_line,
+            patterns: detected_patterns,
+            class_history: self.class_history.iter().cloned().collect(),
+            frequency_buckets,
+            interfaces: self.cached_interfaces.clone(),
         }
     }
 }

@@ -42,7 +42,7 @@ fn show_wide(
 
     let chart_rect =
         Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(left_w, chart_h));
-    draw_traffic_section(painter, chart_rect, snap);
+    draw_traffic_section(ui, painter, chart_rect, snap, state);
 
     let dev_top = chart_rect.bottom() + 16.0;
     let dev_rect = Rect::from_min_max(
@@ -84,7 +84,7 @@ fn show_compact(
 
     let chart_rect =
         Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(chart_w, row_h));
-    draw_traffic_section(painter, chart_rect, snap);
+    draw_traffic_section(ui, painter, chart_rect, snap, state);
 
     let rail = Rect::from_min_max(
         Pos2::new(area.left() + chart_w + gap, main_top),
@@ -736,7 +736,13 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
     )
 }
 
-fn draw_traffic_section(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
+fn draw_traffic_section(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    snap: &Snapshot,
+    state: &mut UiState,
+) {
     let down_now = snap.totals.down_mbps;
     let up_now = snap.totals.up_mbps;
     let meta = format!(
@@ -749,39 +755,88 @@ fn draw_traffic_section(painter: &egui::Painter, rect: Rect, snap: &Snapshot) {
     }
     let mut lx = content.left();
     let ly = content.top();
-    lx += w::legend_item(
-        painter,
-        Pos2::new(lx, ly),
-        theme::ACCENT,
-        &format!("Down {} Mbps", w::mbps(down_now)),
-        theme::sans_md(11.0),
-        theme::ACCENT,
-    ) + 18.0;
-    w::legend_item(
-        painter,
-        Pos2::new(lx, ly),
-        theme::UPLOAD,
-        &format!("Up {} Mbps", w::mbps(up_now)),
-        theme::sans_md(11.0),
-        theme::UPLOAD,
+    if !state.overview_stacked {
+        lx += w::legend_item(
+            painter,
+            Pos2::new(lx, ly),
+            theme::ACCENT,
+            &format!("Down {} Mbps", w::mbps(down_now)),
+            theme::sans_md(11.0),
+            theme::ACCENT,
+        ) + 18.0;
+        w::legend_item(
+            painter,
+            Pos2::new(lx, ly),
+            theme::UPLOAD,
+            &format!("Up {} Mbps", w::mbps(up_now)),
+            theme::sans_md(11.0),
+            theme::UPLOAD,
+        );
+    } else {
+        painter.text(
+            Pos2::new(lx, ly + 6.0),
+            Align2::LEFT_CENTER,
+            "Stacked by class (Mbps)",
+            theme::sans_md(10.5),
+            theme::DIM,
+        );
+    }
+    // Compact toggle: Down/Up vs Stacked Classes + jump to Patterns.
+    let tog_w = 104.0;
+    let tog_rect = Rect::from_min_size(
+        Pos2::new(content.right() - tog_w, ly - 3.0),
+        Vec2::new(tog_w, 18.0),
     );
+    let half = tog_w * 0.5;
+    for (idx, lbl, active) in [(0, "Down/Up", !state.overview_stacked), (1, "Classes", state.overview_stacked)] {
+        let br = Rect::from_min_size(Pos2::new(tog_rect.left() + idx as f32 * half, tog_rect.top()), Vec2::new(half, 18.0));
+        let resp = ui.interact(br, ui.scope_id().with(("ov_chart_mode", idx)), Sense::click());
+        painter.rect_filled(br, CornerRadius::same(2), if active { theme::alpha(theme::ACCENT, 34) } else { theme::PANEL2 });
+        painter.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, if active { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
+        painter.text(br.center(), Align2::CENTER_CENTER, lbl, theme::sans_md(9.5), if active { theme::ACCENT } else { theme::DIM });
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            state.overview_stacked = idx == 1;
+        }
+    }
+    if !snap.patterns.is_empty() && content.width() > 360.0 {
+        let pat_txt = format!("{} patterns →", snap.patterns.len());
+        let pw = painter.layout_no_wrap(pat_txt.clone(), theme::sans_md(9.5), theme::INFO).size().x + 12.0;
+        let pr = Rect::from_min_size(Pos2::new(tog_rect.left() - pw - 8.0, ly - 3.0), Vec2::new(pw, 18.0));
+        let resp = ui.interact(pr, ui.scope_id().with("ov_open_patterns"), Sense::click());
+        painter.rect_filled(pr, CornerRadius::same(2), if resp.hovered() { theme::RAISED } else { theme::PANEL2 });
+        painter.rect_stroke(pr, CornerRadius::same(2), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+        painter.text(pr.center(), Align2::CENTER_CENTER, pat_txt, theme::sans_md(9.5), theme::INFO);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            state.view = View::Patterns;
+        }
+    }
 
     let chart_area =
         Rect::from_min_max(Pos2::new(content.left(), content.top() + 22.0), content.max);
-    let down: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
-    let up: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
-    let down_series = vec![down];
-    let up_series = vec![up];
-    w::bandwidth_chart(
-        painter,
-        chart_area,
-        &w::BandwidthChart {
-            down: &down_series,
-            up: &up_series,
-            seconds: 120.0,
-            empty_msg: "Waiting for traffic on this interface…",
-        },
-    );
+    if state.overview_stacked {
+        crate::gui::charts::stacked_class_chart(ui, painter, chart_area, &snap.class_history, &snap.class_totals);
+    } else {
+        let down: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
+        let up: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
+        let down_series = vec![down];
+        let up_series = vec![up];
+        w::bandwidth_chart(
+            painter,
+            chart_area,
+            &w::BandwidthChart {
+                down: &down_series,
+                up: &up_series,
+                seconds: 120.0,
+                empty_msg: "Waiting for traffic on this interface…",
+            },
+        );
+    }
 }
 
 fn draw_devices_section(

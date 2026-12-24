@@ -30,13 +30,13 @@ Glow is reserved for the mark and live traces, never for text or fields.
 - **Type**: Sora for display figures and titles, Archivo for prose and
   controls, DM Mono only for addresses, rates, timestamps and keycaps. All
   families are bundled under `assets/fonts/` with their OFL licences.
-- **Mark**: a vector red-panda bench mark (`assets/logo.svg`,
-  `assets/logo-mark.svg`) drawn procedurally in the window chrome and inlined
-  in exported HTML reports.
-- **Layout**: every view has a dedicated compact layout for the 800×600 minimum
+- **Mark**: a detailed vector panda mark that animates live in the console
+  header (blink, glance, ear twitch, radar arc), with static SVG masters in
+  `assets/logo.svg` and `assets/logo-mark.svg` and an inline mark in exported
+  HTML reports.
+- **Layout**: every view adapts from desktop widths down to the 800×600 minimum
   window (stacked vitals, wrapped chips, responsive topology labels, a narrowed
-  incident brief and two-row top classes) in addition to the 1440×900 desktop
-  composition.
+  incident brief and compact chart rows).
 - **Report**: exported HTML reports share the palette, typography hierarchy
   and inline logo, and remain fully offline single files.
 
@@ -73,6 +73,7 @@ when no display is available (useful for servers and CI screenshots).
 | Threats | Why a finding exists, what was observed, and the concrete next action. |
 | Network | Topology at a glance, scan controls, discovery results and ML engine status. |
 | Timeline | What happened, in order: findings, resolutions, device activity and scans, with an incident brief and risk trajectory. |
+| Patterns | Which devices talk to which services, how often, and what to ask the device owner. |
 
 ### Working with the console
 
@@ -105,7 +106,7 @@ when no display is available (useful for servers and CI screenshots).
   *Show all devices*), and open the linked finding or device from the incident
   brief.
 
-Keys: `1`–`6` switch views, `S` starts a discovery scan, `Ctrl+K` opens the
+Keys: `1`–`7` switch views, `S` starts a discovery scan, `Ctrl+K` opens the
 command palette, `/` focuses the current search, `Space` pauses/resumes live
 data, `Ctrl` + `=`/`−`/`0` zooms the interface 80–150% or resets it, `?` opens
 help, `Esc` clears the selected flow, filters or selection.
@@ -129,7 +130,7 @@ MODES:
 OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-    --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
+    --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
     --screenshot <PNG>    Save one frame to PNG and exit
@@ -143,7 +144,7 @@ OPTIONS:
     -V, --version         Show version
 
 KEYS:
-    1-6 views   S scan network   / search   Ctrl K command palette
+    1-7 views   S scan network   / search   Ctrl K command palette
     Space pause live view   Ctrl +/-/0 zoom   ? help
     Esc clear flow/filter/selection
 ```

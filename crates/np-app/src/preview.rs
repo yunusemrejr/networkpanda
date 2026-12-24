@@ -57,6 +57,7 @@ const CAM: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 88);
 const HP: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 95);
 const NAS: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 120);
 const PS5: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 132);
+const JOE_ASUS: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 145);
 const IPC: Ipv4Addr = Ipv4Addr::new(192, 168, 140, 201);
 
 fn device_name(ip: Ipv4Addr) -> &'static str {
@@ -71,6 +72,7 @@ fn device_name(ip: Ipv4Addr) -> &'static str {
         HP => "HP-LaserJet",
         NAS => "diskstation",
         PS5 => "PS5",
+        JOE_ASUS => "joes-asus-laptop",
         IPC => "IPC-001",
         _ => "unknown",
     }
@@ -405,6 +407,34 @@ fn device_defs() -> Vec<DeviceDef> {
             ),
             type_probs: &[("camera", 0.72), ("iot", 0.21), ("unknown", 0.07)],
         },
+        DeviceDef {
+            ip: JOE_ASUS,
+            mac: "04:d4:c4:8e:12:6b",
+            vendor: "ASUSTek",
+            hostname: "joes-asus-laptop",
+            display_name: "joes-asus-laptop",
+            is_gateway: false,
+            is_local: false,
+            device_type: "laptop/pc",
+            type_conf: 0.94,
+            open_ports: &[],
+            services: &["https", "mdns"],
+            discovered_by: &["arp", "mdns"],
+            risk: 28.0,
+            anomaly: 0.44,
+            anomaly_peak: 0.56,
+            down_share: 0.88,
+            idle_rate: 0.0,
+            evidence: &[
+                "Vendor: ASUSTek (OUI 04:d4:c4)",
+                "Hostname: joes-asus-laptop",
+                "Repeated distinct TLS connections to Apple update hosts",
+            ],
+            recommendation: Some(
+                "Check with Joe (hostname hint) whether an app/OS update loop is running on joes-asus-laptop.",
+            ),
+            type_probs: &[("laptop/pc", 0.94), ("phone", 0.04), ("unknown", 0.02)],
+        },
     ]
 }
 
@@ -464,6 +494,86 @@ fn flow_defs() -> Vec<FlowDef> {
     use std::f32::consts::PI;
     vec![
         // LivingRoomTV — heavy streaming
+        fl(
+            JOE_ASUS,
+            17,
+            253,
+            144,
+            201,
+            443,
+            "TCP",
+            "swscan.apple.com",
+            "web",
+            0.48,
+            "inbound",
+            false,
+            0.96,
+            0.3,
+        ),
+        fl(
+            JOE_ASUS,
+            17,
+            253,
+            144,
+            202,
+            443,
+            "TCP",
+            "mesu.apple.com",
+            "web",
+            0.42,
+            "inbound",
+            false,
+            0.95,
+            1.1,
+        ),
+        fl(
+            JOE_ASUS,
+            17,
+            253,
+            144,
+            203,
+            443,
+            "TCP",
+            "updates.cdn-apple.com",
+            "file-transfer",
+            1.35,
+            "inbound",
+            false,
+            0.94,
+            1.9,
+        ),
+        fl(
+            JOE_ASUS,
+            17,
+            253,
+            144,
+            204,
+            443,
+            "TCP",
+            "swscan.apple.com",
+            "web",
+            0.36,
+            "inbound",
+            false,
+            0.95,
+            2.5,
+        ),
+        fl(
+            JOE_ASUS,
+            17,
+            253,
+            144,
+            205,
+            443,
+            "TCP",
+            "mesu.apple.com",
+            "web",
+            0.31,
+            "inbound",
+            false,
+            0.94,
+            3.2,
+        ),
         fl(
             TV,
             54,
@@ -1303,6 +1413,24 @@ impl Backend for PreviewBackend {
                 },
                 scan_like: fd.scan,
                 own_scan: fd.scan && fd.dev == PC,
+                service_owner: np_core::patterns::identify_service(&peer_label)
+                    .map(|s| s.owner.to_owned()),
+                service_role: np_core::patterns::identify_service(&peer_label)
+                    .map(|s| s.role.to_owned()),
+                rhythm: if fd.scan {
+                    "probe"
+                } else if fd.class == "iot" || (fd.dev == IPC && fd.port == 4444) {
+                    "beacon"
+                } else if fd.class == "streaming" || *rate >= 1.2 {
+                    "streaming"
+                } else if fd.dev == JOE_ASUS && peer_label.contains("apple.com") {
+                    "periodic"
+                } else if fd.class == "dns" || fd.class == "chat" {
+                    "bursty"
+                } else {
+                    "interactive"
+                }
+                .to_owned(),
             });
 
             // device byte attribution
@@ -1419,6 +1547,11 @@ impl Backend for PreviewBackend {
                     finding_ids,
                     top_finding: top_finding_for(d.ip),
                     recommendation: d.recommendation.map(|r| r.to_owned()),
+                    owner_hint: np_core::patterns::owner_hint_from_hostname(Some(d.hostname)),
+                    dominant_rhythm: flows
+                        .iter()
+                        .find(|f| f.device_ip == d.ip && !f.rhythm.is_empty())
+                        .map(|f| f.rhythm.clone()),
                 }
             })
             .collect();
@@ -1577,6 +1710,91 @@ impl Backend for PreviewBackend {
             state: scan_state.to_owned(),
         };
 
+        let frequency_buckets = np_core::patterns::build_frequency_buckets(&flows);
+        let mut class_history: Vec<ClassHistorySample> = Vec::with_capacity(60);
+        let top_classes: Vec<&ClassTotal> = class_totals.iter().take(6).collect();
+        for i in 0..60 {
+            let t = now - (59 - i) as f64;
+            let phase = sim_t + i as f64 * 0.22;
+            let classes = top_classes
+                .iter()
+                .enumerate()
+                .map(|(k, c)| {
+                    let wave = 0.78 + 0.22 * (phase * (0.6 + k as f64 * 0.17) + k as f64).sin();
+                    (c.label.clone(), (c.rate_mbps * wave as f32).max(0.0))
+                })
+                .collect();
+            class_history.push(ClassHistorySample { t, classes });
+        }
+        let interfaces = vec![
+            InterfaceStat {
+                name: "wlan0".to_owned(),
+                operstate: "up".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_wireless: true,
+                mac: Some("54:e1:ad:41:90:2a".to_owned()),
+                ipv4: vec!["192.168.140.42/24".to_owned()],
+                ipv6: vec!["fe80::56e1:adff:fe41:902a/64".to_owned()],
+                mtu: Some(1500),
+                speed_mbps: Some(866),
+                link_type: "wifi".to_owned(),
+                driver: Some("iwlwifi".to_owned()),
+                rx_bytes: bytes_total * 7 / 10,
+                tx_bytes: bytes_total * 3 / 10,
+                rx_packets: packets * 7 / 10,
+                tx_packets: packets * 3 / 10,
+                rx_dropped: 12,
+                tx_dropped: 0,
+                rx_errors: 0,
+                tx_errors: 0,
+                visibility_note: "Demo capture (simulated). Live Wi-Fi only observes broadcast/multicast and local-host traffic without monitor mode.".to_owned(),
+            },
+            InterfaceStat {
+                name: "eth0".to_owned(),
+                operstate: "down".to_owned(),
+                is_up: false,
+                is_loopback: false,
+                is_wireless: false,
+                mac: Some("54:e1:ad:41:90:2b".to_owned()),
+                ipv4: Vec::new(),
+                ipv6: Vec::new(),
+                mtu: Some(1500),
+                speed_mbps: None,
+                link_type: "ethernet".to_owned(),
+                driver: Some("r8169".to_owned()),
+                rx_bytes: 0,
+                tx_bytes: 0,
+                rx_packets: 0,
+                tx_packets: 0,
+                rx_dropped: 0,
+                tx_dropped: 0,
+                rx_errors: 0,
+                tx_errors: 0,
+                visibility_note: "Link down — no carrier.".to_owned(),
+            },
+        ];
+        let dev_ctxs: Vec<np_core::patterns::DeviceContext> = devices
+            .iter()
+            .map(|d| np_core::patterns::DeviceContext {
+                ip: d.ip,
+                name: d.display_name.clone(),
+                device_type: d.device_type.clone(),
+                owner_hint: d.owner_hint.clone(),
+                is_local: d.is_local,
+            })
+            .collect();
+        let mut tracker = np_core::patterns::PatternTracker::new();
+        let patterns = tracker.build_patterns(
+            now,
+            &dev_ctxs,
+            &flows,
+            &findings,
+            &interfaces,
+            "demo",
+            Some("wlan0"),
+        );
+
         let total_devices = devices.len();
         let total_flows = flows.len();
         Snapshot {
@@ -1614,6 +1832,10 @@ impl Backend for PreviewBackend {
             events,
             simulated: true,
             status_line: scan_status,
+            patterns,
+            class_history,
+            frequency_buckets,
+            interfaces,
         }
     }
 
@@ -1926,7 +2148,7 @@ mod tests {
         let backend = PreviewBackend::new();
         let snap = backend.snapshot();
         assert!(snap.simulated);
-        assert_eq!(snap.devices.len(), 11);
+        assert_eq!(snap.devices.len(), 12);
         assert_eq!(snap.traffic_history.len(), 120);
         assert!(!snap.flows.is_empty());
         assert!(snap.flows.len() >= 25 && snap.flows.len() <= 45);

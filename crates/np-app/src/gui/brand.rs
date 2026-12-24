@@ -1,9 +1,11 @@
-//! Brand mark geometry, vector rendering and window icon.
+//! Brand mark geometry, animated vector rendering and window icon.
 //!
-//! The mark is a geometric panda head: bone ears and shield, ink eye patches,
-//! and two acid-chartreuse signal-node eyes. It is drawn from the same 32-unit
-//! grid as `assets/logo.svg`; `assets/icon-128.png` is the raster master used
-//! for the OS window icon.
+//! The mark is a detailed geometric panda head on the same 32-unit grid as
+//! `assets/logo-mark.svg` and `assets/logo.svg`: layered ears, sculpted cheek
+//! shield, angled eye patches, chartreuse signal-node diamond eyes with dark
+//! iris core and bone catchlight, nose highlight and split muzzle curve. When
+//! live, `MarkMotion` adds a restrained blink, subtle eye glance, ear twitch
+//! and live signal arc; paused and tiny (<20 px) renders stay crisp and static.
 
 use super::theme;
 use eframe::egui::{self, Painter, Pos2, Shape, Stroke, Vec2};
@@ -77,120 +79,232 @@ fn rounded_rect(
     pts
 }
 
-fn diamond(c: Pos2, s: f32, cx: f32, cy: f32, half: f32) -> Vec<Pos2> {
+/// Deterministic animation state for the panda mark.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MarkMotion {
+    pub time: f64,
+    pub live: bool,
+    /// Normalized traffic activity 0.0..=1.0.
+    pub activity: f32,
+    /// True when active high/critical findings exist.
+    pub alert: bool,
+}
+
+fn diamond_scaled(c: Pos2, s: f32, cx: f32, cy: f32, hx: f32, hy: f32) -> Vec<Pos2> {
     vec![
-        p(c, s, cx, cy - half),
-        p(c, s, cx + half, cy),
-        p(c, s, cx, cy + half),
-        p(c, s, cx - half, cy),
+        p(c, s, cx, cy - hy),
+        p(c, s, cx + hx, cy),
+        p(c, s, cx, cy + hy),
+        p(c, s, cx - hx, cy),
     ]
+}
+
+fn sample_quad(
+    out: &mut Vec<Pos2>,
+    c: Pos2,
+    s: f32,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    steps: usize,
+) {
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        let x = u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0;
+        let y = u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1;
+        out.push(p(c, s, x, y));
+    }
+}
+
+fn arc_points(c: Pos2, s: f32, cx: f32, cy: f32, r: f32, a0_deg: f32, a1_deg: f32, steps: usize) -> Vec<Pos2> {
+    (0..=steps)
+        .map(|i| {
+            let a = (a0_deg + (a1_deg - a0_deg) * (i as f32 / steps as f32)).to_radians();
+            p(c, s, cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+/// Compute eye openness (0.12..=1.0), horizontal pupil glance (-0.35..=0.35),
+/// ear twitch offset (grid units), and subtle breath pulse (0.0..=1.0).
+fn motion_params(m: MarkMotion) -> (f32, f32, f32, f32) {
+    if !m.live {
+        return (1.0, 0.0, 0.0, 0.0);
+    }
+    let t = m.time.max(0.0);
+    let cycle = t % 4.6;
+    let blink = if cycle > 4.22 && cycle < 4.44 {
+        let u = ((cycle - 4.22) / 0.22) as f32;
+        1.0 - 0.88 * (u * std::f32::consts::PI).sin()
+    } else {
+        1.0
+    };
+    let glance = ((t * 0.65).sin() * 0.30 + (t * 1.37).sin() * 0.08) as f32;
+    let ear_cycle = t % 6.8;
+    let twitch = if ear_cycle > 6.35 && ear_cycle < 6.65 {
+        let u = ((ear_cycle - 6.35) / 0.30) as f32;
+        0.48 * (u * std::f32::consts::PI).sin()
+    } else {
+        0.0
+    };
+    let pulse = (0.5 + 0.5 * (t * (1.8 + m.activity.clamp(0.0, 1.0) as f64 * 1.8)).sin()) as f32;
+    (blink.clamp(0.12, 1.0), glance.clamp(-0.35, 0.35), twitch, pulse)
 }
 
 /// Build the panda mark shapes on the 32-unit grid, scaled by `s` around `c`.
 /// `draw_logo_mark` paints exactly this list, and the geometry test walks the
 /// same shapes so a moved component cannot drift outside the unit box.
-fn mark_shapes(c: Pos2, s: f32) -> Vec<Shape> {
+fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
     let bone = theme::TEXT;
-    let ink = theme::DEEP;
+    let bone_hi = egui::Color32::from_rgb(0xF7, 0xFB, 0xF7);
+    let bone_soft = egui::Color32::from_rgb(0xDD, 0xE7, 0xDD);
+    let ink = theme::BG;
+    let rim = theme::BORDER;
     let signal = theme::ACCENT;
-    let mut shapes = Vec::with_capacity(12);
+    let size = s * 32.0;
+    let detailed = size >= 22.0;
+    let animate = motion.live && size >= 20.0;
+    let (blink, glance, twitch, pulse) = if animate {
+        motion_params(motion)
+    } else {
+        (1.0, 0.0, 0.0, 0.0)
+    };
+    let mut shapes = Vec::with_capacity(28);
 
-    // Ears sit behind the head; inner cutouts match the dark rail ground.
-    for x in [7.9_f32, 24.1] {
-        shapes.push(Shape::circle_filled(p(c, s, x, 8.3), 4.0 * s, bone));
-        shapes.push(Shape::circle_filled(p(c, s, x, 8.3), 2.35 * s, ink));
+    // Ears sit behind the head; inner recess matches BG so they read at 16-256px.
+    for (idx, x) in [7.5_f32, 24.5].iter().enumerate() {
+        let dy = if idx == 1 { -twitch } else { 0.0 };
+        shapes.push(Shape::circle_filled(p(c, s, *x, 8.2 + dy), 4.35 * s, bone));
+        shapes.push(Shape::circle_filled(p(c, s, *x, 8.2 + dy), 2.85 * s, ink));
+        if detailed {
+            let (a0, a1) = if idx == 0 { (210.0, 290.0) } else { (250.0, 330.0) };
+            shapes.push(Shape::line(
+                arc_points(c, s, *x, 8.2 + dy, 2.35, a0, a1, 5),
+                Stroke::new((0.65 * s).max(0.55), rim),
+            ));
+        }
     }
 
-    // Head: convex rounded shield sampled from the SVG path.
-    let mut head = vec![p(c, s, 16.0, 4.8)];
-    sample_cubic(
-        &mut head,
-        c,
-        s,
-        (16.0, 4.8),
-        (21.2, 4.8),
-        (25.6, 7.5),
-        (26.9, 12.5),
-        7,
-    );
-    head.push(p(c, s, 25.0, 20.7));
-    sample_cubic(
-        &mut head,
-        c,
-        s,
-        (25.0, 20.7),
-        (23.9, 24.3),
-        (20.2, 26.6),
-        (16.0, 26.6),
-        7,
-    );
-    sample_cubic(
-        &mut head,
-        c,
-        s,
-        (16.0, 26.6),
-        (11.8, 26.6),
-        (8.1, 24.3),
-        (7.0, 20.7),
-        7,
-    );
+    // Subtle live radar arc near right ear when actively capturing.
+    if animate {
+        let arc_col = if motion.alert {
+            theme::alpha(theme::CRITICAL, (95.0 + 115.0 * pulse) as u8)
+        } else {
+            theme::alpha(signal, (80.0 + 120.0 * pulse) as u8)
+        };
+        let phase = (motion.time * 1.45).sin() as f32 * 0.5 + 0.5;
+        let arc_start = 285.0 + 42.0 * phase;
+        let arc_end = (arc_start + 34.0).min(355.0);
+        shapes.push(Shape::line(
+            arc_points(c, s, 24.5, 8.2 - twitch, 5.45, arc_start, arc_end, 6),
+            Stroke::new((0.95 * s).max(0.8), arc_col),
+        ));
+    }
+
+    // Wide iconic panda head silhouette (sampled from the SVG master).
+    let mut head = vec![p(c, s, 16.0, 5.2)];
+    sample_cubic(&mut head, c, s, (16.0, 5.2), (21.4, 5.2), (25.6, 7.7), (26.9, 12.5), 7);
+    head.push(p(c, s, 27.6, 16.3));
+    sample_cubic(&mut head, c, s, (27.6, 16.3), (28.05, 19.0), (27.35, 21.7), (25.5, 23.5), 6);
+    sample_cubic(&mut head, c, s, (25.5, 23.5), (23.5, 25.45), (20.2, 26.6), (16.0, 26.6), 7);
+    sample_cubic(&mut head, c, s, (16.0, 26.6), (11.8, 26.6), (8.5, 25.45), (6.5, 23.5), 7);
+    sample_cubic(&mut head, c, s, (6.5, 23.5), (4.65, 21.7), (3.95, 19.0), (4.4, 16.3), 6);
     head.push(p(c, s, 5.1, 12.5));
-    sample_cubic(
-        &mut head,
-        c,
-        s,
-        (5.1, 12.5),
-        (6.4, 7.5),
-        (10.8, 4.8),
-        (16.0, 4.8),
-        7,
-    );
+    sample_cubic(&mut head, c, s, (5.1, 12.5), (6.4, 7.7), (10.6, 5.2), (16.0, 5.2), 7);
     shapes.push(Shape::convex_polygon(head, bone, Stroke::NONE));
 
-    // Angled eye patches and diamond signal eyes.
+    if detailed {
+        // Subtle lower-cheek contour band for sculpted depth.
+        let mut jaw = Vec::with_capacity(14);
+        sample_cubic(&mut jaw, c, s, (6.9, 22.8), (8.8, 25.1), (12.2, 26.4), (16.0, 26.4), 5);
+        sample_cubic(&mut jaw, c, s, (16.0, 26.4), (19.8, 26.4), (23.2, 25.1), (25.1, 22.8), 5);
+        sample_cubic(&mut jaw, c, s, (25.1, 22.8), (22.6, 24.1), (19.4, 24.6), (16.0, 24.6), 4);
+        sample_cubic(&mut jaw, c, s, (16.0, 24.6), (12.6, 24.6), (9.4, 24.1), (6.9, 22.8), 4);
+        shapes.push(Shape::convex_polygon(jaw, bone_soft, Stroke::NONE));
+    }
+
+    // Sculpted angled eye patches (calm +/-15 deg slant).
     shapes.push(Shape::convex_polygon(
-        rounded_rect(c, s, 11.85, 14.9, 5.8, 7.9, 2.2, -22.0),
+        rounded_rect(c, s, 10.45, 14.95, 6.5, 7.7, 2.9, -15.0),
         ink,
         Stroke::NONE,
     ));
     shapes.push(Shape::convex_polygon(
-        rounded_rect(c, s, 20.15, 14.9, 5.8, 7.9, 2.2, 22.0),
+        rounded_rect(c, s, 21.55, 14.95, 6.5, 7.7, 2.9, 15.0),
         ink,
-        Stroke::NONE,
-    ));
-    shapes.push(Shape::convex_polygon(
-        diamond(c, s, 12.25, 15.9, 2.45),
-        signal,
-        Stroke::NONE,
-    ));
-    shapes.push(Shape::convex_polygon(
-        diamond(c, s, 19.75, 15.9, 2.45),
-        signal,
         Stroke::NONE,
     ));
 
-    // Nose and neutral mouth.
+    // Signal-node diamond eyes with subtle live glow ring, iris & catchlight.
+    let hy = 2.2 * blink;
+    let hx = 2.2;
+    for ex in [11.35_f32, 20.65] {
+        if animate {
+            shapes.push(Shape::circle_filled(
+                p(c, s, ex + glance * 0.4, 15.1),
+                (2.65 + 0.35 * pulse) * s,
+                theme::alpha(signal, (24.0 + 38.0 * pulse) as u8),
+            ));
+        }
+        shapes.push(Shape::convex_polygon(
+            diamond_scaled(c, s, ex + glance * 0.4, 15.1, hx, hy),
+            signal,
+            Stroke::NONE,
+        ));
+        if detailed && blink > 0.38 {
+            shapes.push(Shape::circle_filled(
+                p(c, s, ex + glance, 15.1),
+                0.88 * s,
+                ink,
+            ));
+            shapes.push(Shape::circle_filled(
+                p(c, s, ex + glance - 0.5, 14.45),
+                0.42 * s,
+                bone_hi,
+            ));
+        }
+    }
+
+    // Rounded button nose with subtle bevel highlight.
     shapes.push(Shape::convex_polygon(
         vec![
-            p(c, s, 14.4, 21.0),
-            p(c, s, 17.6, 21.0),
-            p(c, s, 16.0, 23.3),
+            p(c, s, 14.0, 19.25),
+            p(c, s, 18.0, 19.25),
+            p(c, s, 18.2, 19.95),
+            p(c, s, 16.0, 21.65),
+            p(c, s, 13.8, 19.95),
         ],
         ink,
         Stroke::NONE,
     ));
+    if detailed {
+        shapes.push(Shape::line_segment(
+            [p(c, s, 14.75, 19.55), p(c, s, 17.25, 19.55)],
+            Stroke::new((0.55 * s).max(0.5), rim),
+        ));
+    }
+
+    // Split panda muzzle smile.
+    let mouth_stroke = Stroke::new((0.95 * s).max(0.75), ink);
     shapes.push(Shape::line_segment(
-        [p(c, s, 14.0, 25.0), p(c, s, 18.0, 25.0)],
-        Stroke::new((1.3 * s).max(0.8), ink),
+        [p(c, s, 16.0, 21.6), p(c, s, 16.0, 22.95)],
+        mouth_stroke,
     ));
+    let mut ml = Vec::with_capacity(6);
+    sample_quad(&mut ml, c, s, (16.0, 22.95), (14.95, 23.8), (13.6, 23.43), 5);
+    shapes.push(Shape::line(ml, mouth_stroke));
+    let mut mr = Vec::with_capacity(6);
+    sample_quad(&mut mr, c, s, (16.0, 22.95), (17.05, 23.8), (18.4, 23.43), 5);
+    shapes.push(Shape::line(mr, mouth_stroke));
     shapes
 }
 
 /// Draw the networkpanda mark with its optical centre at `c` and overall
-/// height `size` points. The inner-ear cutouts assume the dark `DEEP` rail.
-pub fn draw_logo_mark(painter: &Painter, c: Pos2, size: f32) {
+/// height `size` points. Pass `MarkMotion::default()` for a crisp static mark.
+pub fn draw_logo_mark(painter: &Painter, c: Pos2, size: f32, motion: MarkMotion) {
     let s = size / 32.0;
-    for shape in mark_shapes(c, s) {
+    for shape in mark_shapes(c, s, motion) {
         painter.add(shape);
     }
 }
@@ -271,7 +385,7 @@ mod tests {
 
         // Walk the exact shapes `draw_logo_mark` paints, including stroke
         // extents, so moving a production component outside the grid fails.
-        let shapes = mark_shapes(c, s);
+        let shapes = mark_shapes(c, s, MarkMotion::default());
         assert!(shapes.len() >= 10, "expected full mark, got {} shapes", shapes.len());
         for shape in shapes {
             match shape {

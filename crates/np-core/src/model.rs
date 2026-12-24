@@ -140,6 +140,12 @@ pub struct Device {
     pub top_finding: Option<String>,
     /// Best single suggestion for this device (plain sentence), if any.
     pub recommendation: Option<String>,
+    /// Honest hostname-derived owner hint (never verified identity).
+    #[serde(default)]
+    pub owner_hint: Option<String>,
+    /// Dominant observed traffic rhythm (e.g. "periodic", "bursty", "streaming").
+    #[serde(default)]
+    pub dominant_rhythm: Option<String>,
 }
 
 impl Default for Device {
@@ -179,6 +185,8 @@ impl Default for Device {
             finding_ids: Vec::new(),
             top_finding: None,
             recommendation: None,
+            owner_hint: None,
+            dominant_rhythm: None,
         }
     }
 }
@@ -215,6 +223,9 @@ impl Default for FlowView {
             tcp_flags: 0,
             scan_like: false,
             own_scan: false,
+            service_owner: None,
+            service_role: None,
+            rhythm: String::new(),
         }
     }
 }
@@ -259,6 +270,15 @@ pub struct FlowView {
     /// so it is never counted as a threat against the machine running the scan.
     #[serde(default)]
     pub own_scan: bool,
+    /// Attributed service owner from passive metadata (SNI/HTTP Host/DNS).
+    #[serde(default)]
+    pub service_owner: Option<String>,
+    /// Short service role description (e.g. "Apple software update CDN").
+    #[serde(default)]
+    pub service_role: Option<String>,
+    /// Traffic rhythm classification ("periodic", "bursty", "streaming", "interactive", "beacon", "idle").
+    #[serde(default)]
+    pub rhythm: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -433,4 +453,118 @@ pub struct Snapshot {
     pub simulated: bool,
     /// Short human status line for the footer/header (e.g. scan progress).
     pub status_line: String,
+    /// Autonomous detected network patterns for IT admins.
+    #[serde(default)]
+    pub patterns: Vec<NetworkPattern>,
+    /// Rolling multi-class traffic history for stacked trend charts.
+    #[serde(default)]
+    pub class_history: Vec<ClassHistorySample>,
+    /// Distribution of flow traffic rhythms/frequencies.
+    #[serde(default)]
+    pub frequency_buckets: Vec<FrequencyBucket>,
+    /// Read-only host network interfaces and counters.
+    #[serde(default)]
+    pub interfaces: Vec<InterfaceStat>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NetworkPattern {
+    pub id: String,
+    pub severity: Severity,
+    pub kind: String,
+    pub device_ip: Ipv4Addr,
+    pub device_name: String,
+    pub device_type: String,
+    pub owner_hint: Option<String>,
+    pub service_owner: String,
+    pub service_role: String,
+    pub observed_hosts: Vec<String>,
+    pub flow_count: u32,
+    pub requests_per_min: f32,
+    pub bytes: u64,
+    pub rate_mbps: f32,
+    pub rhythm: String,
+    pub interval_cv: Option<f32>,
+    pub confidence: f32,
+    pub summary: String,
+    pub why_it_matters: String,
+    pub admin_action: String,
+    pub contact_note: String,
+    pub visibility_note: String,
+    pub finding_id: Option<String>,
+    pub trend: Vec<f32>,
+    pub first_seen: f64,
+    pub last_seen: f64,
+}
+
+impl Default for NetworkPattern {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            severity: Severity::Info,
+            kind: String::new(),
+            device_ip: Ipv4Addr::UNSPECIFIED,
+            device_name: String::new(),
+            device_type: String::new(),
+            owner_hint: None,
+            service_owner: String::new(),
+            service_role: String::new(),
+            observed_hosts: Vec::new(),
+            flow_count: 0,
+            requests_per_min: 0.0,
+            bytes: 0,
+            rate_mbps: 0.0,
+            rhythm: String::new(),
+            interval_cv: None,
+            confidence: 0.0,
+            summary: String::new(),
+            why_it_matters: String::new(),
+            admin_action: String::new(),
+            contact_note: String::new(),
+            visibility_note: String::new(),
+            finding_id: None,
+            trend: Vec::new(),
+            first_seen: 0.0,
+            last_seen: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ClassHistorySample {
+    pub t: f64,
+    pub classes: Vec<(String, f32)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct FrequencyBucket {
+    pub label: String,
+    pub flows: u32,
+    pub bytes: u64,
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct InterfaceStat {
+    pub name: String,
+    pub operstate: String,
+    pub is_up: bool,
+    pub is_loopback: bool,
+    pub is_wireless: bool,
+    pub mac: Option<String>,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub mtu: Option<u32>,
+    pub speed_mbps: Option<i32>,
+    pub link_type: String,
+    pub driver: Option<String>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub visibility_note: String,
 }

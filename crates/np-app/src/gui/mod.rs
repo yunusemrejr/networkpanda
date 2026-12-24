@@ -3,6 +3,7 @@
 //! `overlays`, and each screen in `views`.
 
 pub mod brand;
+pub mod charts;
 pub mod palette;
 pub mod theme;
 pub mod views;
@@ -163,6 +164,7 @@ pub enum View {
     Threats,
     Network,
     Timeline,
+    Patterns,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -183,6 +185,7 @@ impl View {
             3 => View::Threats,
             4 => View::Network,
             5 => View::Timeline,
+            6 => View::Patterns,
             _ => View::Overview,
         }
     }
@@ -194,6 +197,7 @@ impl View {
             View::Threats => 3,
             View::Network => 4,
             View::Timeline => 5,
+            View::Patterns => 6,
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -204,6 +208,7 @@ impl View {
             "threats" | "3" => Some(View::Threats),
             "network" | "4" => Some(View::Network),
             "timeline" | "5" => Some(View::Timeline),
+            "patterns" | "6" => Some(View::Patterns),
             _ => None,
         }
     }
@@ -215,6 +220,7 @@ impl View {
             View::Threats => "Threats",
             View::Network => "Network",
             View::Timeline => "Timeline",
+            View::Patterns => "Patterns",
         }
     }
 }
@@ -238,6 +244,8 @@ pub struct UiState {
     pub notice_dismissed: bool,
     pub startup_notice: Option<String>,
     pub selected_finding: Option<String>,
+    pub selected_pattern: Option<String>,
+    pub overview_stacked: bool,
     pub selected_event: Option<String>,
     pub timeline_lens: TimelineLens,
     pub timeline_device: Option<Ipv4Addr>,
@@ -436,6 +444,11 @@ impl App {
                 self.state.traffic_class = None;
             }
         }
+        if let Some(id) = &self.state.selected_pattern {
+            if !self.snap.patterns.iter().any(|p| &p.id == id) {
+                self.state.selected_pattern = None;
+            }
+        }
         if let Some(id) = &self.state.selected_finding {
             if !self.snap.findings.iter().any(|f| &f.id == id) {
                 let resolved = self.snap.resolved_findings.iter().any(|f| &f.id == id);
@@ -607,6 +620,7 @@ impl App {
                 i.key_pressed(Key::Num4),
                 i.key_pressed(Key::Num5),
                 i.key_pressed(Key::Num6),
+                i.key_pressed(Key::Num7),
             ]
         });
         for (idx, pressed) in keys.iter().enumerate() {
@@ -921,7 +935,9 @@ impl eframe::App for App {
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.state.toast.is_some() || !self.state.paused {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            // ~12 Hz unpaused keeps panda mark blink/glance and live traces smooth
+            // while paused stays event-driven.
+            ctx.request_repaint_after(Duration::from_millis(83));
         } else if let Some(deadline) = self.auto_next {
             // Paused with nothing animated: wake once at the next auto-rescan
             // deadline so scheduled discovery still happens while frozen.
@@ -976,6 +992,7 @@ fn draw_view(
         View::Threats => views::threats::show(ui, rect, snap, state, time),
         View::Network => views::network::show(ui, rect, snap, state, backend, ml_rate, time),
         View::Timeline => views::timeline::show(ui, rect, snap, state, time),
+        View::Patterns => views::patterns::show(ui, rect, snap, state, time),
     }
 }
 

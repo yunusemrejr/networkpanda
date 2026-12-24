@@ -255,7 +255,7 @@ h3{font-size:14px;margin:0 0 6px}.muted{color:var(--dim)}.faint{color:var(--fain
 .label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em;margin-top:10px}.advice{background:var(--panel2);border-left:2px solid var(--lime);padding:8px 12px;margin-top:4px}
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);font-size:12.5px}
 th{text-align:left;color:var(--faint);font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;padding:9px 10px;border-bottom:1px solid var(--border);background:var(--panel2)}
-td{padding:8px 10px;border-bottom:1px solid rgba(58,42,62,.65);vertical-align:top}tr:last-child td{border-bottom:none}
+td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}tr:last-child td{border-bottom:none}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.ok{color:var(--ok)}.watch{color:var(--watch)}.warn{color:var(--amber)}.crit{color:var(--red)}.high{color:var(--high)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}ol{padding-left:18px;margin:0}li{margin:5px 0}
 footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color:var(--faint);font-size:11.5px}
@@ -267,15 +267,19 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
         "<header><div>",
         "<div class=\"brand\">",
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\" width=\"30\" height=\"30\" role=\"img\" aria-label=\"networkpanda\">",
-        "<circle cx=\"7.9\" cy=\"8.3\" r=\"4.0\" fill=\"#EEF4EE\"/><circle cx=\"24.1\" cy=\"8.3\" r=\"4.0\" fill=\"#EEF4EE\"/>",
-        "<circle cx=\"7.9\" cy=\"8.3\" r=\"2.35\" fill=\"#0F1513\"/><circle cx=\"24.1\" cy=\"8.3\" r=\"2.35\" fill=\"#0F1513\"/>",
-        "<path fill=\"#EEF4EE\" d=\"M16 4.8c5.2 0 9.6 2.7 10.9 7.7l-1.9 8.2c-1.1 3.6-4.8 5.9-9 5.9s-7.9-2.3-9-5.9l-1.9-8.2C6.4 7.5 10.8 4.8 16 4.8Z\"/>",
-        "<rect x=\"8.95\" y=\"10.95\" width=\"5.8\" height=\"7.9\" rx=\"2.2\" transform=\"rotate(-22 11.85 14.9)\" fill=\"#090D0C\"/>",
-        "<rect x=\"17.25\" y=\"10.95\" width=\"5.8\" height=\"7.9\" rx=\"2.2\" transform=\"rotate(22 20.15 14.9)\" fill=\"#090D0C\"/>",
-        "<rect x=\"10.75\" y=\"14.4\" width=\"3.0\" height=\"3.0\" transform=\"rotate(45 12.25 15.9)\" fill=\"#C8FF4D\"/>",
-        "<rect x=\"18.25\" y=\"14.4\" width=\"3.0\" height=\"3.0\" transform=\"rotate(45 19.75 15.9)\" fill=\"#C8FF4D\"/>",
-        "<path fill=\"#090D0C\" d=\"M14.4 20.9h3.2L16 23.2Z\"/>",
-        "<path d=\"M14.0 25.0h4.0\" stroke=\"#090D0C\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>",
+        "<circle cx=\"7.5\" cy=\"8.2\" r=\"4.35\" fill=\"#EEF4EE\"/><circle cx=\"24.5\" cy=\"8.2\" r=\"4.35\" fill=\"#EEF4EE\"/>",
+        "<circle cx=\"7.5\" cy=\"8.2\" r=\"2.85\" fill=\"#090D0C\"/><circle cx=\"24.5\" cy=\"8.2\" r=\"2.85\" fill=\"#090D0C\"/>",
+        "<path fill=\"#EEF4EE\" d=\"M16 5.2c5.4 0 9.6 2.5 10.9 7.3l.7 3.8c.45 2.7-.25 5.4-2.1 7.2-2 1.95-5.3 3.1-9.5 3.1s-7.5-1.15-9.5-3.1c-1.85-1.8-2.55-4.5-2.1-7.2l.7-3.8C6.4 7.7 10.6 5.2 16 5.2Z\"/>",
+        "<path fill=\"#DDE7DD\" d=\"M6 21.8c1.9 2.9 5.5 4.8 10 4.8s8.1-1.9 10-4.8c-2.1 1.6-5.7 2.5-10 2.5s-7.9-.9-10-2.5Z\"/>",
+        "<rect x=\"7.2\" y=\"11.1\" width=\"6.5\" height=\"7.7\" rx=\"2.9\" transform=\"rotate(-15 10.45 14.95)\" fill=\"#090D0C\"/>",
+        "<rect x=\"18.3\" y=\"11.1\" width=\"6.5\" height=\"7.7\" rx=\"2.9\" transform=\"rotate(15 21.55 14.95)\" fill=\"#090D0C\"/>",
+        "<polygon points=\"11.35,12.9 13.55,15.1 11.35,17.3 9.15,15.1\" fill=\"#C8FF4D\"/>",
+        "<polygon points=\"20.65,12.9 22.85,15.1 20.65,17.3 18.45,15.1\" fill=\"#C8FF4D\"/>",
+        "<circle cx=\"11.35\" cy=\"15.1\" r=\"0.88\" fill=\"#090D0C\"/><circle cx=\"20.65\" cy=\"15.1\" r=\"0.88\" fill=\"#090D0C\"/>",
+        "<circle cx=\"10.85\" cy=\"14.45\" r=\"0.42\" fill=\"#EEF4EE\"/><circle cx=\"20.15\" cy=\"14.45\" r=\"0.42\" fill=\"#EEF4EE\"/>",
+        "<ellipse cx=\"16\" cy=\"21.5\" rx=\"5.1\" ry=\"3.1\" fill=\"#F5F9F5\"/>",
+        "<path fill=\"#090D0C\" d=\"M13.8 19.65c0-.48.42-.8.95-.8h2.5c.53 0 .95.32.95.8 0 .38-.2.74-.5 1l-1.3 1.05c-.23.18-.57.18-.8 0l-1.3-1.05c-.3-.26-.5-.62-.5-1Z\"/>",
+        "<path d=\"M16 21.8v1.15M16 22.95c-.62.72-1.6.9-2.4.48M16 22.95c.62.72 1.6.9 2.4.48\" fill=\"none\" stroke=\"#090D0C\" stroke-width=\"0.95\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
         "</svg>",
         "<div><div class=\"brand-name\">networkpanda</div>",
         "<div class=\"report-meta\">Local network intelligence</div></div>",
@@ -392,6 +396,64 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
             ));
         }
         out.push_str("</ol>");
+    }
+
+    if !snap.patterns.is_empty() {
+        out.push_str(&format!("<h2>Autonomous patterns ({})</h2>", snap.patterns.len()));
+        for pat in snap.patterns.iter().take(12) {
+            let cls = severity_class(pat.severity);
+            out.push_str(&format!(
+                "<div class=\"finding {cls}\"><div><span class=\"badge {cls}\">{}</span><strong>{} → {}</strong> <span class=\"faint\">· {} · {}</span></div>",
+                pat.severity.label(),
+                escape_html(&pat.device_name),
+                escape_html(&pat.service_owner),
+                escape_html(&pat.rhythm),
+                escape_html(pat.owner_hint.as_deref().unwrap_or("owner unknown"))
+            ));
+            out.push_str(&format!(
+                "<div class=\"label\">Summary</div><div>{}</div>",
+                escape_html(&pat.summary)
+            ));
+            out.push_str(&format!(
+                "<div class=\"label\">Admin action</div><div class=\"advice\">{}</div>",
+                escape_html(&pat.admin_action)
+            ));
+            out.push_str(&format!(
+                "<div class=\"label\">Suggested owner message</div><div class=\"muted\">{}</div></div>",
+                escape_html(&pat.contact_note)
+            ));
+        }
+    }
+
+    if !snap.frequency_buckets.is_empty() {
+        out.push_str("<h2>Traffic rhythm &amp; frequency</h2><table><thead><tr><th>Rhythm</th><th class=\"num\">Flows</th><th class=\"num\">Share</th><th class=\"num\">Bytes</th></tr></thead><tbody>");
+        for b in &snap.frequency_buckets {
+            out.push_str(&format!(
+                "<tr><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}%</td><td class=\"num\">{}</td></tr>",
+                escape_html(&b.label),
+                b.flows,
+                (b.share * 100.0).round() as u32,
+                human_bytes(b.bytes)
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+    if !snap.interfaces.is_empty() {
+        out.push_str("<h2>Host interfaces</h2><table><thead><tr><th>Interface</th><th>State</th><th>Speed</th><th>Driver</th><th class=\"num\">Drops</th><th class=\"num\">Errors</th><th>Visibility</th></tr></thead><tbody>");
+        for iface in &snap.interfaces {
+            let spd = iface.speed_mbps.map(|s| format!("{s} Mbps")).unwrap_or_else(|| "—".to_owned());
+            out.push_str(&format!(
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"faint\">{}</td></tr>",
+                escape_html(&iface.name),
+                escape_html(&iface.operstate),
+                escape_html(&spd),
+                escape_html(iface.driver.as_deref().unwrap_or("—")),
+                iface.rx_dropped + iface.tx_dropped,
+                iface.rx_errors + iface.tx_errors,
+                escape_html(&iface.visibility_note)
+            ));
+        }
+        out.push_str("</tbody></table>");
     }
 
     // Device table
@@ -533,12 +595,58 @@ pub fn report_markdown(snap: &Snapshot, profile: &Profile) -> String {
         }
         out.push('\n');
     }
+    if !snap.patterns.is_empty() {
+        out.push_str("## Autonomous patterns\n\n");
+        for pat in snap.patterns.iter().take(12) {
+            out.push_str(&format!(
+                "- **[{}] {} → {}** ({}, {}): {} Action: {} Note: \"{}\"\n",
+                pat.severity.label(),
+                pat.device_name,
+                pat.service_owner,
+                pat.rhythm,
+                pat.owner_hint.as_deref().unwrap_or("owner unknown"),
+                pat.summary,
+                pat.admin_action,
+                pat.contact_note
+            ));
+        }
+        out.push('\n');
+    }
     let mut devices: Vec<&np_core::model::Device> = snap.devices.iter().collect();
     devices.sort_by(|a, b| {
         b.risk
             .partial_cmp(&a.risk)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    if !snap.frequency_buckets.is_empty() {
+        out.push_str("## Traffic rhythm & frequency\n\n");
+        for b in &snap.frequency_buckets {
+            out.push_str(&format!(
+                "- **{}**: {} flows ({}%) · {}\n",
+                b.label,
+                b.flows,
+                (b.share * 100.0).round() as u32,
+                human_bytes(b.bytes)
+            ));
+        }
+        out.push('\n');
+    }
+    if !snap.interfaces.is_empty() {
+        out.push_str("## Host interfaces\n\n");
+        for iface in &snap.interfaces {
+            let spd = iface.speed_mbps.map(|s| format!("{s} Mbps")).unwrap_or_else(|| "unknown".to_owned());
+            out.push_str(&format!(
+                "- `{}` ({}, {}, drops {}, errors {}) — {}\n",
+                iface.name,
+                iface.operstate,
+                spd,
+                iface.rx_dropped + iface.tx_dropped,
+                iface.rx_errors + iface.tx_errors,
+                iface.visibility_note
+            ));
+        }
+        out.push('\n');
+    }
     out.push_str("## Devices by risk\n\n");
     for d in devices.into_iter().take(12) {
         out.push_str(&format!(

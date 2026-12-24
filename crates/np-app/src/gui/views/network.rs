@@ -429,9 +429,9 @@ fn draw_map(
     let map_bottom = bottom - footer_h;
     let h = (map_bottom - top).max(80.0);
     let col_off = if compact {
-        (content.width() * 0.22).clamp(56.0, 84.0)
+        (content.width() * 0.19).clamp(62.0, 82.0)
     } else {
-        (content.width() * 0.275).clamp(104.0, 210.0)
+        (content.width() * 0.195).clamp(86.0, 128.0)
     };
     let gw_pos = gw.map(|_| Pos2::new(cx, top + 20.0));
     let local_pos = local.map(|_| Pos2::new(cx, top + h * 0.48));
@@ -469,7 +469,7 @@ fn draw_map(
                 [gpos, pos],
                 Stroke::new(
                     1.0 + norm * 1.8,
-                    theme::alpha(col, (65.0 + norm * 90.0) as u8 * base_alpha as u8 ),
+                    theme::alpha(col, ((65.0 + norm * 90.0) * base_alpha) as u8),
                 ),
             );
             let t = ((time * (0.35 + norm as f64 * 0.9)) % 1.0) as f32;
@@ -534,9 +534,9 @@ fn draw_map(
     }
 
     let label_max = if compact {
-        ((content.width() * 0.5) - col_off - 6.0).clamp(48.0, 70.0)
+        ((content.width() * 0.5) - col_off - 6.0).clamp(62.0, 88.0)
     } else {
-        ((content.width() * 0.5) - col_off - 22.0).clamp(52.0, 118.0)
+        ((content.width() * 0.5) - col_off - 14.0).clamp(80.0, 148.0)
     };
     for (idx, (pos, d, is_side, is_gw)) in positions.iter().enumerate() {
         let rcol = if d.online {
@@ -740,12 +740,12 @@ fn draw_map(
         );
         let font = theme::sans_md(10.5);
         let show_hint = !compact;
-        let fitted = w::fit_text(
-            painter,
-            &txt,
-            &font,
-            content.width() - if show_hint { 150.0 } else { 0.0 },
-        );
+        let hint_reserve = if show_hint {
+            w::measure(painter, "double-click opens", &theme::sans(10.0)) + 16.0
+        } else {
+            0.0
+        };
+        let fitted = w::fit_text(painter, &txt, &font, (content.width() - hint_reserve).max(80.0));
         painter.text(
             Pos2::new(content.left(), fy),
             Align2::LEFT_CENTER,
@@ -1335,9 +1335,11 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
         rect,
         "Discovery & destinations",
         Some(&format!(
-            "{} hosts · {} subnets",
+            "{} {} · {} {}",
             snap.scan.hosts_found,
-            snap.scan.subnets.len()
+            if snap.scan.hosts_found == 1 { "host" } else { "hosts" },
+            snap.scan.subnets.len(),
+            if snap.scan.subnets.len() == 1 { "subnet" } else { "subnets" },
         )),
         theme::FILE,
     );
@@ -1573,18 +1575,57 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     y = first_y;
     if !items.is_empty() {
-        let max_items = if compact { 4 } else { 5 };
+        let max_items = if !snap.interfaces.is_empty() {
+            1
+        } else if compact {
+            2
+        } else {
+            3
+        };
         for (method, count) in items.iter().take(max_items) {
-            if y + 16.0 > bottom {
+            if y + 15.0 > bottom {
                 break;
             }
             let label = format!("{} × {}", method, count);
             painter.text(
                 Pos2::new(cols[3], y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, &label, &theme::sans(11.0), col_ws[3]),
-                theme::sans(11.0),
+                w::fit_text(painter, &label, &theme::sans(10.5), col_ws[3]),
+                theme::sans(10.5),
                 theme::DIM,
+            );
+            y += row_step.min(16.0);
+        }
+    }
+    let iface_hdr_h = if compact { 14.0 } else { 16.0 };
+    if !snap.interfaces.is_empty() && y + 2.0 + iface_hdr_h + 14.0 <= bottom {
+        y += 2.0;
+        w::caption(painter, Pos2::new(cols[3], y), "Interfaces", theme::FAINT);
+        y += iface_hdr_h;
+        for iface in snap.interfaces.iter().take(3) {
+            if y + 15.0 > bottom {
+                break;
+            }
+            let drops = iface.rx_dropped + iface.tx_dropped;
+            let speed = iface.speed_mbps.map(|s| format!(" {s}M")).unwrap_or_default();
+            let row = if drops > 0 {
+                format!("{} {} {drops} drop", iface.name, iface.operstate)
+            } else {
+                format!("{} {}{}", iface.name, iface.operstate, speed)
+            };
+            let col = if !iface.is_up {
+                theme::FAINT
+            } else if drops > 0 {
+                theme::WARN
+            } else {
+                theme::OK
+            };
+            painter.text(
+                Pos2::new(cols[3], y),
+                Align2::LEFT_TOP,
+                w::fit_text(painter, &row, &theme::data(10.0), col_ws[3]),
+                theme::data(10.0),
+                col,
             );
             y += row_step;
         }

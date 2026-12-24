@@ -25,7 +25,7 @@ MODES:
 OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-    --view <NAME|0-5>     Start view: overview, devices, traffic, threats, network, timeline
+    --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
     --screenshot <PNG>    Save one frame to PNG and exit
@@ -39,7 +39,7 @@ OPTIONS:
     -V, --version         Show version
 
 KEYS:
-    1-6 views   S scan network   / search   Ctrl K command palette
+    1-7 views   S scan network   / search   Ctrl K command palette
     Space pause live view   ? help   Esc clear flow/filter/selection
 ";
 

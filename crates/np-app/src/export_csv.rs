@@ -91,6 +91,7 @@ mod tests {
             tcp_flags: 0,
             scan_like: false,
             own_scan: false,
+            ..Default::default()
         }],
             ..Default::default()
         }

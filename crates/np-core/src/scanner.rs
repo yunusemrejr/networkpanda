@@ -386,6 +386,99 @@ pub fn list_interfaces() -> Vec<InterfaceInfo> {
     out
 }
 
+fn read_sys_text(name: &str, rel: &str) -> Option<String> {
+    fs::read_to_string(format!("/sys/class/net/{name}/{rel}"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn read_sys_u64(name: &str, rel: &str) -> u64 {
+    read_sys_text(name, rel).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+/// Read-only interface inventory with kernel counters, MTU, link speed, driver,
+/// IPv6 addresses, and an honest note about switched-LAN visibility.
+pub fn list_interface_stats() -> Vec<crate::model::InterfaceStat> {
+    let basic: HashMap<String, InterfaceInfo> = list_interfaces()
+        .into_iter()
+        .map(|i| (i.name.clone(), i))
+        .collect();
+    let Ok(entries) = fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let operstate = read_sys_text(&name, "operstate").unwrap_or_else(|| "unknown".to_owned());
+        let type_id = read_sys_u64(&name, "type");
+        let is_loopback = type_id == 772 || name == "lo";
+        let is_wireless = fs::metadata(format!("/sys/class/net/{name}/wireless")).is_ok();
+        let link_type = if is_loopback {
+            "loopback".to_owned()
+        } else if is_wireless {
+            "wi-fi".to_owned()
+        } else if type_id == 1 {
+            "ethernet".to_owned()
+        } else if type_id == 65534 {
+            "tun/raw-ip".to_owned()
+        } else {
+            format!("arphrd-{type_id}")
+        };
+        let driver = fs::read_link(format!("/sys/class/net/{name}/device/driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
+        let mtu = read_sys_text(&name, "mtu").and_then(|s| s.parse().ok());
+        let speed_mbps = read_sys_text(&name, "speed")
+            .and_then(|s| s.parse::<i32>().ok())
+            .filter(|&v| v > 0);
+        let info = basic.get(&name);
+        let is_up = operstate == "up" || info.is_some_and(|i| i.is_up);
+        let mac = info
+            .and_then(|i| i.mac)
+            .map(|m| format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]))
+            .or_else(|| read_sys_text(&name, "address"));
+        let ipv4 = info
+            .map(|i| i.ipv4.iter().map(|ip| ip.to_string()).collect())
+            .unwrap_or_default();
+        let visibility_note = if is_loopback {
+            "Local host loopback only.".to_owned()
+        } else if !is_up {
+            "Link down — no traffic visible.".to_owned()
+        } else {
+            "On a switched LAN or WPA Wi-Fi, only local/broadcast/multicast traffic is visible unless port-mirror/monitor mode is enabled.".to_owned()
+        };
+        out.push(crate::model::InterfaceStat {
+            name: name.clone(),
+            operstate,
+            is_up,
+            is_loopback,
+            is_wireless,
+            mac,
+            ipv4,
+            ipv6: Vec::new(),
+            mtu,
+            speed_mbps,
+            link_type,
+            driver,
+            rx_bytes: read_sys_u64(&name, "statistics/rx_bytes"),
+            tx_bytes: read_sys_u64(&name, "statistics/tx_bytes"),
+            rx_packets: read_sys_u64(&name, "statistics/rx_packets"),
+            tx_packets: read_sys_u64(&name, "statistics/tx_packets"),
+            rx_dropped: read_sys_u64(&name, "statistics/rx_dropped"),
+            tx_dropped: read_sys_u64(&name, "statistics/tx_dropped"),
+            rx_errors: read_sys_u64(&name, "statistics/rx_errors"),
+            tx_errors: read_sys_u64(&name, "statistics/tx_errors"),
+            visibility_note,
+        });
+    }
+    out.sort_by(|a, b| b.is_up.cmp(&a.is_up).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 pub fn default_gateway() -> Option<Ipv4Addr> {
     let text = fs::read_to_string("/proc/net/route").ok()?;
     let mut best: Option<(u32, Ipv4Addr)> = None;

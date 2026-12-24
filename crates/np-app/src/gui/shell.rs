@@ -34,10 +34,18 @@ pub(crate) fn draw_sidebar(
     let right = rect.right();
 
     // ---- Brand ----
+    let activity = ((snap.totals.down_mbps + snap.totals.up_mbps) / 25.0).clamp(0.0, 1.0);
+    let motion = brand::MarkMotion {
+        time,
+        live: !state.paused,
+        activity,
+        alert: snap.totals.findings_high + snap.totals.risk_critical > 0,
+    };
     brand::draw_logo_mark(
         &painter,
         Pos2::new(left + 31.0, rect.top() + 36.0),
         28.0,
+        motion,
     );
     let wordmark = w::fit_text(
         &painter,
@@ -83,6 +91,11 @@ pub(crate) fn draw_sidebar(
         ),
         (View::Network, None, false),
         (View::Timeline, None, false),
+        (
+            View::Patterns,
+            Some(snap.patterns.len().to_string()),
+            snap.patterns.iter().any(|p| p.severity.rank() >= 3),
+        ),
     ];
     let row_h = 36.0;
     let mut y = rect.top() + 86.0;
