@@ -1294,21 +1294,22 @@ fn draw_priority_card(
 
     let detail = finding_evidence(snap, state, f);
     let ev_font = theme::sans(11.0);
-    let ev_lines = w::wrap_lines(painter, &detail, &ev_font, inner.width(), if compact { 3 } else { 2 });
+    let ev_lines = w::wrap_lines(painter, &detail, &ev_font, inner.width(), if compact { 5 } else { 2 });
+    let ev_step = if compact { 13.5 } else { 15.0 };
     for line in ev_lines.iter() {
-        if y + 14.0 > inner.bottom() - 4.0 {
+        if y + ev_step - if compact { 1.0 } else { 0.0 } > inner.bottom() - 4.0 {
             break;
         }
         painter.text(
-            Pos2::new(inner.left(), y + 7.0),
+            Pos2::new(inner.left(), y + if compact { 6.0 } else { 7.0 }),
             Align2::LEFT_CENTER,
             line,
             ev_font.clone(),
             theme::DIM,
         );
-        y += 15.0;
+        y += ev_step;
     }
-    y += 6.0;
+    y += if compact { 4.0 } else { 6.0 };
 
     if !compact {
         if let Some(rec) = matching_recommendation(snap, f) {
@@ -1340,7 +1341,7 @@ fn draw_priority_card(
         }
     }
 
-    if y + 12.0 <= inner.bottom() + 2.0 {
+    if !compact && y + 12.0 <= inner.bottom() + 2.0 {
         painter.text(
             Pos2::new(inner.right(), inner.bottom() - 3.0),
             Align2::RIGHT_CENTER,
