@@ -221,46 +221,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let mut filtered: Vec<&np_core::model::Device> = snap
         .devices
         .iter()
-        .filter(|d| {
-            if let Some(f) = state.device_filter {
-                if d.risk_level != f {
-                    return false;
-                }
-            }
-            if query.is_empty() {
-                return true;
-            }
-            let mut hay = String::new();
-            hay.push_str(&d.ip.to_string());
-            hay.push(' ');
-            hay.push_str(&d.display_name);
-            hay.push(' ');
-            hay.push_str(state.profile.custom_name(d.ip).unwrap_or(""));
-            hay.push(' ');
-            if let Some(h) = &d.hostname {
-                hay.push_str(h);
-                hay.push(' ');
-            }
-            if let Some(v) = &d.vendor {
-                hay.push_str(v);
-                hay.push(' ');
-            }
-            if let Some(m) = &d.mac {
-                hay.push_str(m);
-                hay.push(' ');
-            }
-            hay.push_str(&d.device_type);
-            hay.push(' ');
-            for s in &d.services {
-                hay.push_str(s);
-                hay.push(' ');
-            }
-            for p in &d.open_ports {
-                hay.push_str(&p.to_string());
-                hay.push(' ');
-            }
-            hay.to_ascii_lowercase().contains(&query)
-        })
+        .filter(|d| device_matches_filters(d, state, &query))
         .collect();
     filtered.sort_by(|a, b| {
         let primary = match state.device_sort {
@@ -311,9 +272,62 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         );
         draw_risk_filter_bar(ui, &painter, chips_rect, snap, state);
 
+        // Online-only + device-type filter + active-only clear button.
+        let extra_filter_rect = Rect::from_min_size(
+            Pos2::new(l_content.left(), chips_rect.bottom() + 4.0),
+            Vec2::new(l_content.width(), 24.0),
+        );
+        let mut type_options: Vec<String> = Vec::new();
+        for d in &snap.devices {
+            if !d.device_type.is_empty() && !type_options.iter().any(|t| t.eq_ignore_ascii_case(&d.device_type)) {
+                type_options.push(d.device_type.clone());
+            }
+        }
+        type_options.sort_by_key(|t| t.to_ascii_lowercase());
+        let has_dev_filters = !state.device_search.is_empty()
+            || state.device_filter.is_some()
+            || state.device_type_filter.is_some()
+            || state.device_online_only;
+        let mut fx = extra_filter_rect.left();
+        let online_w = 54.0;
+        let online_r = Rect::from_min_size(Pos2::new(fx, extra_filter_rect.top()), Vec2::new(online_w, 22.0));
+        if w::filter_tab(ui, &painter, online_r, "Online", state.device_online_only, theme::ok(), "dev_online_only") {
+            state.device_online_only = !state.device_online_only;
+        }
+        fx += online_w + 5.0;
+        let clear_w = if has_dev_filters { 74.0 } else { 0.0 };
+        let combo_w = (extra_filter_rect.right() - fx - if clear_w > 0.0 { clear_w + 5.0 } else { 0.0 }).clamp(70.0, 140.0);
+        let combo_r = Rect::from_min_size(Pos2::new(fx, extra_filter_rect.top()), Vec2::new(combo_w, 22.0));
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(combo_r)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                let sel_lbl = state.device_type_filter.as_deref().unwrap_or("All types");
+                egui::ComboBox::from_id_salt("dev_type_filter")
+                    .width(combo_w)
+                    .selected_text(w::truncate_chars(sel_lbl, 14))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut state.device_type_filter, None, "All types");
+                        for t in &type_options {
+                            ui.selectable_value(&mut state.device_type_filter, Some(t.clone()), t);
+                        }
+                    });
+            },
+        );
+        if has_dev_filters && combo_r.right() + 5.0 + clear_w <= extra_filter_rect.right() + 2.0 {
+            let clr_r = Rect::from_min_size(Pos2::new(extra_filter_rect.right() - clear_w, extra_filter_rect.top()), Vec2::new(clear_w, 22.0));
+            if w::clear_filters_button(ui, &painter, clr_r, "dev_clear_filters") {
+                state.device_search.clear();
+                state.device_filter = None;
+                state.device_type_filter = None;
+                state.device_online_only = false;
+            }
+        }
+
         // Compact sort selector.
         let sort_rect = Rect::from_min_size(
-            Pos2::new(l_content.left(), chips_rect.bottom() + 4.0),
+            Pos2::new(l_content.left(), extra_filter_rect.bottom() + 4.0),
             Vec2::new(l_content.width(), 22.0),
         );
         ui.scope_builder(
@@ -761,71 +775,47 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let ctx = ui.ctx().clone();
     let action_y = top + 90.0 + chips_extra;
     let btn_gap = 5.0;
-    let btn_specs: [(&str, &str, f32); 4] = [
-        ("Rename", "dev-rename", 60.0),
-        ("Open flows", "dev-open-flows", 80.0),
-        ("Timeline", "dev-open-timeline", 66.0),
-        ("Copy IP", "dev-copy-ip", 58.0),
+    let btn_specs: [(&str, &str, f32); 5] = [
+        ("Rename", "dev-rename", 58.0),
+        ("Traffic", "dev-open-flows", 58.0),
+        ("Timeline", "dev-open-timeline", 62.0),
+        ("Dashboard", "dev-open-dash", 74.0),
+        ("Copy IP", "dev-copy-ip", 56.0),
     ];
-    let desired_total: f32 = btn_specs.iter().map(|s| s.2).sum::<f32>() + btn_gap * 3.0;
+    let desired_total: f32 = btn_specs.iter().map(|s| s.2).sum::<f32>() + btn_gap * 4.0;
     let btn_scale = if desired_total > d_content.width() {
-        (d_content.width() - btn_gap * 3.0) / btn_specs.iter().map(|s| s.2).sum::<f32>()
+        (d_content.width() - btn_gap * 4.0) / btn_specs.iter().map(|s| s.2).sum::<f32>()
     } else {
         1.0
     };
     let mut bx = left;
-    let mut btn_rects = [Rect::NOTHING; 4];
+    let mut btn_rects = [Rect::NOTHING; 5];
     for (idx, (_, _, base_w)) in btn_specs.iter().enumerate() {
-        let bw = (base_w * btn_scale).floor().max(42.0);
+        let bw = (base_w * btn_scale).floor().max(40.0);
         btn_rects[idx] = Rect::from_min_size(Pos2::new(bx, action_y), Vec2::new(bw, 24.0));
         bx += bw + btn_gap;
     }
-    if device_action_button(
-        ui,
-        &painter,
-        btn_rects[0],
-        "Rename",
-        "dev-rename",
-        false,
-        theme::accent(),
-    ) {
+    if device_action_button(ui, &painter, btn_rects[0], "Rename", "dev-rename", false, theme::accent()) {
         state.start_rename(d.ip, title.clone());
     }
-    if device_action_button(
-        ui,
-        &painter,
-        btn_rects[1],
-        "Open flows",
-        "dev-open-flows",
-        false,
-        theme::accent(),
-    ) {
+    if device_action_button(ui, &painter, btn_rects[1], "Traffic", "dev-open-flows", false, theme::accent()) {
         state.selected_flow = None;
         state.traffic_class = None;
+        state.traffic_proto = None;
+        state.traffic_tls_only = false;
+        state.traffic_problems_only = false;
         state.traffic_scope = crate::gui::TrafficScope::All;
         state.traffic_search = d.ip.to_string();
         state.view = View::Traffic;
     }
-    if device_action_button(
-        ui,
-        &painter,
-        btn_rects[2],
-        "Timeline",
-        "dev-open-timeline",
-        false,
-        theme::accent(),
-    ) {
+    if device_action_button(ui, &painter, btn_rects[2], "Timeline", "dev-open-timeline", false, theme::accent()) {
         state.open_device_timeline(d.ip);
     }
-    if device_action_button(
-        ui,
-        &painter,
-        btn_rects[3],
-        "Copy IP",
-        "dev-copy-ip",
-        false,
-        theme::accent(),
-    ) {
+    if device_action_button(ui, &painter, btn_rects[3], "Dashboard", "dev-open-dash", false, theme::info()) {
+        state.dashboard_device_filter = Some(d.ip);
+        state.view = View::Dashboards;
+    }
+    if device_action_button(ui, &painter, btn_rects[4], "Copy IP", "dev-copy-ip", false, theme::accent()) {
         state.copy_text(&ctx, "Device IP", d.ip.to_string());
     }
 
@@ -927,41 +917,23 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     };
     let bw_right = left + bw_w;
     let chart_rect = Rect::from_min_size(Pos2::new(left, y + 18.0), Vec2::new(bw_w, chart_h));
-    w::caption(&painter, Pos2::new(left, y), "Bandwidth", theme::dim());
-    let legend_y = y;
-    let up_label = format!("Up {}", w::mbps(d.up_mbps));
-    let up_w = w::measure(&painter, &up_label, &theme::data(10.0)) + 13.0;
-    w::legend_item(
-        &painter,
-        Pos2::new(bw_right - up_w, legend_y),
-        theme::upload(),
-        &up_label,
+    w::caption(&painter, Pos2::new(left, y), "Bandwidth (60s)", theme::dim());
+    let rate_summary = format!("↓{} ↑{} Mbps", w::mbps(d.down_mbps), w::mbps(d.up_mbps));
+    painter.text(
+        Pos2::new(bw_right, y + 1.0),
+        Align2::RIGHT_TOP,
+        w::fit_text(&painter, &rate_summary, &theme::data(10.0), (bw_w - 118.0).max(40.0)),
         theme::data(10.0),
         theme::dim(),
     );
-    let dn_label = format!("Down {}", w::mbps(d.down_mbps));
-    let dn_w = w::measure(&painter, &dn_label, &theme::data(10.0)) + 13.0;
-    if bw_right - up_w - dn_w - 12.0 > left + 74.0 {
-        w::legend_item(
-            &painter,
-            Pos2::new(bw_right - up_w - dn_w - 12.0, legend_y),
-            theme::download(),
-            &dn_label,
-            theme::data(10.0),
-            theme::dim(),
-        );
-    }
-    let down_series = vec![d.bandwidth_down.clone()];
-    let up_series = vec![d.bandwidth_up.clone()];
-    w::bandwidth_chart(
+    charts::device_bandwidth_oscilloscope(
+        ui,
         &painter,
         chart_rect,
-        &w::BandwidthChart {
-            down: &down_series,
-            up: &up_series,
-            seconds: 60.0,
-            empty_msg: "No traffic yet",
-        },
+        &d.bandwidth_down,
+        &d.bandwidth_up,
+        snap.now,
+        "dev-bw-osc",
     );
 
     let mut charts_bottom = chart_rect.bottom();
@@ -1093,7 +1065,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 } else {
                     format!("{}:{} · {}", f.peer_ip, f.peer_port, f.proto)
                 };
-                let peer_max = (row.width() - class_col_w - bytes_col_w - 16.0).max(40.0);
+                let peer_max = (row.width() - class_col_w - bytes_col_w - 28.0).max(40.0);
                 painter.text(
                     Pos2::new(row.left() + 2.0, row.center().y),
                     Align2::LEFT_CENTER,
@@ -1187,17 +1159,21 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             } else {
                 d.discovered_by.join(" · ")
             };
+            let telem = device_telemetry_summary(snap, d.ip);
+            let telem_line = format!(
+                "L4/L7 · RTT {} · retx {} · {} TLS · {} DNS ({} NX) · {} LAN",
+                w::format_ms(telem.median_rtt_ms),
+                telem.retransmits,
+                telem.tls_flows,
+                telem.dns_queries,
+                telem.dns_nxdomain,
+                telem.lan_peers
+            );
             let left_lines = [
                 format!("Ports · {ports}"),
                 format!("Services · {services}"),
                 format!("Discovery · {discovery}"),
-                format!(
-                    "{} peer{} · {} active flow{}",
-                    d.unique_peers,
-                    if d.unique_peers == 1 { "" } else { "s" },
-                    d.active_flows,
-                    if d.active_flows == 1 { "" } else { "s" }
-                ),
+                telem_line,
             ];
             for (idx, line) in left_lines.iter().enumerate() {
                 let ly = sec_top + 22.0 + idx as f32 * 20.0;
@@ -1254,6 +1230,104 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 }
 
+struct DeviceTelemetrySummary {
+    median_rtt_ms: Option<f32>,
+    retransmits: u64,
+    tls_flows: u32,
+    dns_queries: u64,
+    dns_nxdomain: u64,
+    lan_peers: usize,
+}
+
+fn device_telemetry_summary(snap: &Snapshot, ip: std::net::Ipv4Addr) -> DeviceTelemetrySummary {
+    let mut rtts: Vec<f32> = Vec::new();
+    let mut retransmits = 0u64;
+    let mut tls_flows = 0u32;
+    for f in &snap.flows {
+        if f.device_ip != ip && f.src_ip != ip && f.dst_ip != ip {
+            continue;
+        }
+        if let Some(r) = f.rtt_ms.filter(|v| v.is_finite() && *v >= 0.0) {
+            rtts.push(r);
+        }
+        retransmits = retransmits.saturating_add(f.retransmits as u64);
+        if f.tls_version.is_some() || f.sni_host.is_some() {
+            tls_flows = tls_flows.saturating_add(1);
+        }
+    }
+    rtts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median_rtt_ms = if rtts.is_empty() { None } else { Some(rtts[rtts.len() / 2]) };
+    let (dns_queries, dns_nxdomain) = snap
+        .dns
+        .top_clients
+        .iter()
+        .find(|c| c.ip == ip)
+        .map(|c| (c.queries, c.nxdomain))
+        .unwrap_or((0, 0));
+    let lan_peers = snap
+        .lan_matrix
+        .iter()
+        .filter(|e| e.src_ip == ip || e.dst_ip == ip)
+        .count();
+    DeviceTelemetrySummary {
+        median_rtt_ms,
+        retransmits,
+        tls_flows,
+        dns_queries,
+        dns_nxdomain,
+        lan_peers,
+    }
+}
+
+fn device_matches_filters(d: &np_core::model::Device, state: &UiState, query: &str) -> bool {
+    if let Some(f) = state.device_filter {
+        if d.risk_level != f {
+            return false;
+        }
+    }
+    if state.device_online_only && !d.online {
+        return false;
+    }
+    if let Some(ref want_type) = state.device_type_filter {
+        if !d.device_type.eq_ignore_ascii_case(want_type) {
+            return false;
+        }
+    }
+    if query.is_empty() {
+        return true;
+    }
+    let mut hay = String::new();
+    hay.push_str(&d.ip.to_string());
+    hay.push(' ');
+    hay.push_str(&d.display_name);
+    hay.push(' ');
+    hay.push_str(state.profile.custom_name(d.ip).unwrap_or(""));
+    hay.push(' ');
+    if let Some(h) = &d.hostname {
+        hay.push_str(h);
+        hay.push(' ');
+    }
+    if let Some(v) = &d.vendor {
+        hay.push_str(v);
+        hay.push(' ');
+    }
+    if let Some(m) = &d.mac {
+        hay.push_str(m);
+        hay.push(' ');
+    }
+    hay.push_str(&d.device_type);
+    hay.push(' ');
+    for s in &d.services {
+        hay.push_str(s);
+        hay.push(' ');
+    }
+    for p in &d.open_ports {
+        hay.push_str(&p.to_string());
+        hay.push(' ');
+    }
+    hay.to_ascii_lowercase().contains(query)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,5 +1374,43 @@ mod tests {
         assert_eq!(primary_button_ink(theme::critical()), Color32::from_rgb(0xFA, 0xF9, 0xF6));
 
         theme::set_mode(theme::ThemeMode::Obsidian);
+    }
+
+    #[test]
+    fn device_filters_cover_online_type_and_open_ports() {
+        let cam = np_core::model::Device {
+            ip: std::net::Ipv4Addr::new(192, 168, 140, 201),
+            display_name: "IPC-001".to_owned(),
+            device_type: "camera".to_owned(),
+            online: true,
+            open_ports: vec![23, 554],
+            ..np_core::model::Device::default()
+        };
+        let offline_tv = np_core::model::Device {
+            ip: std::net::Ipv4Addr::new(192, 168, 140, 23),
+            display_name: "LivingRoomTV".to_owned(),
+            device_type: "tv".to_owned(),
+            online: false,
+            ..np_core::model::Device::default()
+        };
+        let mut st = UiState {
+            device_online_only: true,
+            ..Default::default()
+        };
+        assert!(device_matches_filters(&cam, &st, ""));
+        assert!(!device_matches_filters(&offline_tv, &st, ""));
+        st.device_online_only = false;
+        st.device_type_filter = Some("camera".to_owned());
+        assert!(device_matches_filters(&cam, &st, "554"));
+        assert!(!device_matches_filters(&offline_tv, &st, ""));
+    }
+
+    #[test]
+    fn device_telemetry_summary_aggregates_flows_dns_and_lan() {
+        use crate::gui::Backend;
+        let snap = crate::preview::PreviewBackend::new().snapshot();
+        let cam_ip = std::net::Ipv4Addr::new(192, 168, 140, 201);
+        let sum = device_telemetry_summary(&snap, cam_ip);
+        assert!(sum.dns_queries > 0 || sum.retransmits > 0 || sum.lan_peers > 0);
     }
 }

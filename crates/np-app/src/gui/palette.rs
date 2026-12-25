@@ -1,8 +1,7 @@
 //! Command palette: one keyboard-first jump target across devices, flows,
 //! findings, autonomous patterns and console actions.
 
-use crate::gui::theme;
-use crate::gui::{widgets as w, UiState, View};
+use crate::gui::{dashboards_model, theme, widgets as w, TimeWindow, UiState, View};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Sense, Stroke, Ui, Vec2};
 use np_core::model::Snapshot;
 use std::net::Ipv4Addr;
@@ -10,10 +9,13 @@ use std::net::Ipv4Addr;
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaletteAction {
     OpenView(View),
+    OpenDashboard(String),
+    SetTimeWindow(TimeWindow),
     InspectDevice(Ipv4Addr),
     OpenFlow(u64),
     OpenFinding(String),
     OpenPattern(String),
+    OpenEvent(String),
     Scan,
     CancelScan,
     TogglePause,
@@ -86,12 +88,21 @@ fn action_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
         View::Network,
         View::Timeline,
         View::Patterns,
+        View::Dashboards,
     ] {
         hits.push(PaletteHit {
             kind: "VIEW",
             title: format!("Open {}", view.name()),
             subtitle: format!("Switch to view {}", view.index() + 1),
             action: PaletteAction::OpenView(view),
+        });
+    }
+    for &win in TimeWindow::ALL {
+        hits.push(PaletteHit {
+            kind: "WINDOW",
+            title: format!("Set time window to {}", win.label()),
+            subtitle: "Slice all telemetry charts to this rolling window".to_owned(),
+            action: PaletteAction::SetTimeWindow(win),
         });
     }
     hits.push(PaletteHit {
@@ -135,9 +146,11 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
             .to_ascii_lowercase()
             .contains(&query)
     };
+    let empty_q = query.is_empty();
     let mut out: Vec<PaletteHit> = action_hits(snap, state)
         .into_iter()
         .filter(|h| matches(h.kind, &h.title, &h.subtitle))
+        .take(if empty_q { 12 } else { 40 })
         .collect();
 
     // Devices: highest risk first, then current traffic.
@@ -153,7 +166,7 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
             })
             .then_with(|| a.ip.cmp(&b.ip))
     });
-    for d in devices.into_iter().take(20) {
+    for d in devices.into_iter().take(if empty_q { 6 } else { 20 }) {
         let name = state.device_label(d);
         let title = format!("{name} · {}", d.ip);
         let subtitle = format!(
@@ -186,7 +199,7 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.bytes.cmp(&a.bytes))
     });
-    for f in flows.into_iter().take(24) {
+    for f in flows.into_iter().take(if empty_q { 6 } else { 24 }) {
         let dev = if f.device_name.is_empty() {
             f.device_ip.to_string()
         } else {
@@ -225,7 +238,7 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    for f in findings.into_iter().take(20) {
+    for f in findings.into_iter().take(if empty_q { 6 } else { 20 }) {
         let dev = f
             .device_ip
             .map(|ip| ip.to_string())
@@ -258,7 +271,7 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    for p in patterns.into_iter().take(16) {
+    for p in patterns.into_iter().take(if empty_q { 5 } else { 16 }) {
         let title = format!("{} → {}", p.device_name, p.service_owner);
         let subtitle = format!(
             "{} · {} · {} Mbps · {}",
@@ -276,7 +289,61 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
             });
         }
     }
-    out.truncate(48);
+
+    // Dashboards (built-in presets + user-created custom boards).
+    for d in dashboards_model::all_dashboards(&state.profile).into_iter().take(if empty_q { 8 } else { 24 }) {
+        let subtitle = format!(
+            "{} · {} widgets · {}",
+            if d.builtin { "built-in" } else { "custom" },
+            d.widgets.len(),
+            d.subtitle
+        );
+        if matches("DASHBOARD", &d.title, &subtitle) {
+            out.push(PaletteHit {
+                kind: "DASHBOARD",
+                title: d.title,
+                subtitle,
+                action: PaletteAction::OpenDashboard(d.id),
+            });
+        }
+    }
+
+    // Network interfaces.
+    for iface in &snap.interfaces {
+        let title = format!("Interface {} ({})", iface.name, iface.operstate);
+        let subtitle = format!(
+            "↓ {} ↑ {} Mbps · {} · {} drops · {} errors",
+            w::mbps(iface.rx_mbps),
+            w::mbps(iface.tx_mbps),
+            iface.link_type,
+            iface.rx_dropped + iface.tx_dropped,
+            iface.rx_errors + iface.tx_errors
+        );
+        if matches("IFACE", &title, &subtitle) {
+            out.push(PaletteHit {
+                kind: "IFACE",
+                title,
+                subtitle,
+                action: PaletteAction::OpenDashboard("interfaces-engine".to_owned()),
+            });
+        }
+    }
+
+    // Recent timeline events.
+    for ev in snap.events.iter().take(if empty_q { 4 } else { 16 }) {
+        let title = ev.text.clone();
+        let subtitle = format!("{} · {} UTC", ev.kind, w::utc_hms(ev.t));
+        if matches("EVENT", &title, &subtitle) {
+            out.push(PaletteHit {
+                kind: "EVENT",
+                title,
+                subtitle,
+                action: PaletteAction::OpenEvent(crate::gui::views::timeline::event_key(ev)),
+            });
+        }
+    }
+
+    out.truncate(56);
     out
 }
 
@@ -284,10 +351,14 @@ fn kind_color(kind: &str) -> Color32 {
     match kind {
         "ACTION" => theme::accent(),
         "VIEW" => theme::info(),
+        "DASHBOARD" => theme::accent(),
+        "WINDOW" => theme::info(),
+        "IFACE" => theme::file(),
         "DEVICE" => theme::ok(),
         "FLOW" => theme::file(),
         "FINDING" => theme::high(),
         "PATTERN" => theme::upload(),
+        "EVENT" => theme::warn(),
         "HELP" => theme::dns(),
         _ => theme::dim(),
     }
@@ -326,7 +397,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut state.palette_query)
                             .id(egui::Id::unique("np-palette-input"))
-                            .hint_text("Search devices, flows, findings, patterns, actions…")
+                            .hint_text("Search devices, flows, findings, patterns, dashboards, interfaces, events…")
                             .desired_width(620.0)
                             .font(theme::sans(13.0))
                             .margin(egui::Margin::symmetric(0, 6)),
@@ -492,6 +563,26 @@ mod tests {
             .iter()
             .any(|h| h.action == PaletteAction::Scan));
         state.palette_query.clear();
-        assert!(build_hits(&snap, &state).len() <= 48);
+        let empty_hits = build_hits(&snap, &state);
+        assert!(empty_hits.len() <= 56);
+        for kind in ["DEVICE", "FLOW", "FINDING", "PATTERN", "DASHBOARD", "IFACE", "EVENT"] {
+            assert!(
+                empty_hits.iter().any(|h| h.kind == kind),
+                "empty palette query should still expose {kind} hits"
+            );
+        }
+
+        state.palette_query = "transport".to_owned();
+        assert!(build_hits(&snap, &state)
+            .iter()
+            .any(|h| matches!(&h.action, PaletteAction::OpenDashboard(id) if id == "transport-health")));
+
+        state.palette_query = "wlan0".to_owned();
+        assert!(build_hits(&snap, &state).iter().any(|h| h.kind == "IFACE"));
+
+        state.palette_query = "10m".to_owned();
+        assert!(build_hits(&snap, &state)
+            .iter()
+            .any(|h| h.action == PaletteAction::SetTimeWindow(TimeWindow::TenMin)));
     }
 }

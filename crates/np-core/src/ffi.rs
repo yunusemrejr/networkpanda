@@ -48,7 +48,11 @@ struct NpPacket {
     is_multicast: u8,
     dns_is_response: u8,
     app_kind: u8,
-    _pad: [u8; 3],
+    dns_rcode: u8,
+    dns_txid: u16,
+    tls_cipher: u16,
+    tls_handshake_type: u8,
+    _pad: [u8; 5],
     app_data: [c_char; 128],
     app_extra: [c_char; 96],
 }
@@ -59,6 +63,18 @@ extern "C" {
     fn np_capture_stream_fd(fd: c_int, cb: RawPacketCb, user: *mut c_void) -> i64;
     fn np_capture_file(path: *const c_char, cb: RawPacketCb, user: *mut c_void) -> i64;
     fn np_capture_live_afpacket(iface: *const c_char, cb: RawPacketCb, user: *mut c_void) -> i64;
+    fn np_capture_live_afpacket_stoppable(
+        iface: *const c_char,
+        stop_fd: c_int,
+        cb: RawPacketCb,
+        user: *mut c_void,
+    ) -> i64;
+    fn np_parse_ethernet(
+        buf: *const u8,
+        len: u32,
+        ts_ns: u64,
+        out: *mut NpPacket,
+    ) -> c_int;
     fn np_capture_check_linktype(linktype: u32) -> c_int;
 }
 
@@ -69,11 +85,18 @@ pub struct Packet {
     pub caplen: u32,
     pub wirelen: u32,
     pub payload_len: u32,
+    pub tcp_seq: u32,
+    pub tcp_ack: u32,
     pub src_port: u16,
     pub dst_port: u16,
     pub eth_type: u16,
+    pub tcp_window: u16,
     pub tls_version: u16,
+    pub tls_cipher: u16,
+    pub tls_handshake_type: u8,
     pub dns_qtype: u16,
+    pub dns_txid: u16,
+    pub dns_rcode: u8,
     pub ip_version: u8,
     pub l4_proto: u8,
     pub tcp_flags: u8,
@@ -96,6 +119,35 @@ pub const TCP_SYN: u8 = 0x02;
 pub const TCP_RST: u8 = 0x04;
 pub const TCP_ACK: u8 = 0x10;
 
+pub const MAX_WIRE_STRING_CHARS: usize = 120;
+
+fn is_unsafe_wire_char(ch: char) -> bool {
+    let cp = ch as u32;
+    ch.is_control()
+        || matches!(
+            cp,
+            0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0x061C | 0xFEFF
+        )
+}
+
+/// Strip ASCII/Unicode control and bidi-override characters from untrusted
+/// packet strings and clamp length before they reach analyzers, UI or HTML.
+pub fn sanitize_wire_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_WIRE_STRING_CHARS));
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        if is_unsafe_wire_char(ch) {
+            continue;
+        }
+        if count >= MAX_WIRE_STRING_CHARS {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
 fn c_buf_string(buf: &[c_char]) -> String {
     let mut bytes = Vec::new();
     for &c in buf {
@@ -107,7 +159,8 @@ fn c_buf_string(buf: &[c_char]) -> String {
     if bytes.is_empty() {
         String::new()
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
+        let s = String::from_utf8_lossy(&bytes);
+        sanitize_wire_string(&s)
     }
 }
 
@@ -122,11 +175,18 @@ impl Packet {
             caplen: raw.caplen,
             wirelen: raw.wirelen,
             payload_len: raw.payload_len,
+            tcp_seq: raw.tcp_seq,
+            tcp_ack: raw.tcp_ack,
             src_port: raw.src_port,
             dst_port: raw.dst_port,
             eth_type: raw.eth_type,
+            tcp_window: raw.tcp_window,
             tls_version: raw.tls_version,
+            tls_cipher: raw.tls_cipher,
+            tls_handshake_type: raw.tls_handshake_type,
             dns_qtype: raw.dns_qtype,
+            dns_txid: raw.dns_txid,
+            dns_rcode: raw.dns_rcode,
             ip_version: raw.ip_version,
             l4_proto: raw.l4_proto,
             tcp_flags: raw.tcp_flags,
@@ -143,6 +203,21 @@ impl Packet {
             app_data: c_buf_string(&raw.app_data),
             app_extra: c_buf_string(&raw.app_extra),
         }
+    }
+
+    /// IPv6 source/destination when the packet is IPv6.
+    pub fn src_v6(&self) -> Option<std::net::Ipv6Addr> {
+        if self.ip_version != 6 {
+            return None;
+        }
+        Some(std::net::Ipv6Addr::from(self.src_ip))
+    }
+
+    pub fn dst_v6(&self) -> Option<std::net::Ipv6Addr> {
+        if self.ip_version != 6 {
+            return None;
+        }
+        Some(std::net::Ipv6Addr::from(self.dst_ip))
     }
 
     /// IPv4 source/destination when the packet is IPv4.
@@ -252,6 +327,35 @@ pub fn capture_live_afpacket<F: FnMut(Packet) -> bool>(
         |cb, user| unsafe { np_capture_live_afpacket(cname.as_ptr(), cb, user) },
         on_packet,
     )
+}
+
+/// Stoppable live AF_PACKET capture: returns cleanly as soon as `stop_fd`
+/// becomes readable or closed (0% idle CPU on quiet interfaces).
+pub fn capture_live_afpacket_stoppable<F: FnMut(Packet) -> bool>(
+    iface: &str,
+    stop_fd: RawFd,
+    on_packet: F,
+) -> Result<i64, c_int> {
+    let cname = CString::new(iface).map_err(|_| -5)?;
+    run_with_callback(
+        |cb, user| unsafe {
+            np_capture_live_afpacket_stoppable(cname.as_ptr(), stop_fd, cb, user)
+        },
+        on_packet,
+    )
+}
+
+/// Parse one raw Ethernet frame through the C L2-L7 parser.
+pub fn parse_ethernet(frame: &[u8], ts_ns: u64) -> Option<Packet> {
+    let len = u32::try_from(frame.len()).ok()?;
+    let mut raw = std::mem::MaybeUninit::<NpPacket>::zeroed();
+    let rc = unsafe { np_parse_ethernet(frame.as_ptr(), len, ts_ns, raw.as_mut_ptr()) };
+    if rc == 1 {
+        let raw = unsafe { raw.assume_init() };
+        Some(Packet::from_raw(&raw))
+    } else {
+        None
+    }
 }
 
 /// Human-readable capture error for a negative `np_capture` return code.
@@ -658,7 +762,7 @@ mod tests {
     #[test]
     fn np_packet_abi_matches_c() {
         // NP_PACKET_BYTES in c/np_capture.h; _Static_assert guards the C side.
-        assert_eq!(std::mem::size_of::<NpPacket>(), 320);
+        assert_eq!(std::mem::size_of::<NpPacket>(), 328);
         assert_eq!(std::mem::align_of::<NpPacket>(), 8);
         assert_eq!(std::mem::offset_of!(NpPacket, ts_ns), 0);
         assert_eq!(std::mem::offset_of!(NpPacket, caplen), 8);
@@ -685,9 +789,80 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NpPacket, is_multicast), 90);
         assert_eq!(std::mem::offset_of!(NpPacket, dns_is_response), 91);
         assert_eq!(std::mem::offset_of!(NpPacket, app_kind), 92);
-        assert_eq!(std::mem::offset_of!(NpPacket, _pad), 93);
-        assert_eq!(std::mem::offset_of!(NpPacket, app_data), 96);
-        assert_eq!(std::mem::offset_of!(NpPacket, app_extra), 224);
+        assert_eq!(std::mem::offset_of!(NpPacket, dns_rcode), 93);
+        assert_eq!(std::mem::offset_of!(NpPacket, dns_txid), 94);
+        assert_eq!(std::mem::offset_of!(NpPacket, tls_cipher), 96);
+        assert_eq!(std::mem::offset_of!(NpPacket, tls_handshake_type), 98);
+        assert_eq!(std::mem::offset_of!(NpPacket, _pad), 99);
+        assert_eq!(std::mem::offset_of!(NpPacket, app_data), 104);
+        assert_eq!(std::mem::offset_of!(NpPacket, app_extra), 232);
+    }
+
+    #[test]
+    fn wire_string_sanitization_strips_controls_and_bidi_and_clamps() {
+        let dirty = format!("host\x1b[31m\u{202E}evil.example\r\n{}", "a".repeat(200));
+        let clean = sanitize_wire_string(&dirty);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\n'));
+        assert_eq!(clean.chars().count(), MAX_WIRE_STRING_CHARS);
+        assert!(clean.starts_with("host[31mevil.example"));
+    }
+
+    #[test]
+    fn parse_ethernet_exposes_tcp_seq_ack_window_and_dns_response() {
+        // Build minimal Ethernet + IPv4 + UDP DNS NXDOMAIN response.
+        let mut f = Vec::new();
+        f.extend_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]); // dst mac
+        f.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]); // src mac
+        f.extend_from_slice(&0x0800u16.to_be_bytes()); // IPv4
+        let dns = [
+            0xab, 0xcd, // txid
+            0x81, 0x83, // QR=1, RCODE=3 (NXDOMAIN)
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x03, b'b', b'a', b'd', 0x04, b't', b'e', b's', b't', 0x00,
+            0x00, 0x01, 0x00, 0x01, // QTYPE=A, QCLASS=IN
+        ];
+        let udp_len = (8 + dns.len()) as u16;
+        let ip_len = 20 + udp_len;
+        f.extend_from_slice(&[
+            0x45, 0x00, (ip_len >> 8) as u8, ip_len as u8,
+            0x00, 0x00, 0x00, 0x00, 64, 17, 0x00, 0x00,
+            192, 168, 1, 1, 192, 168, 1, 42,
+        ]);
+        f.extend_from_slice(&53u16.to_be_bytes());
+        f.extend_from_slice(&54321u16.to_be_bytes());
+        f.extend_from_slice(&udp_len.to_be_bytes());
+        f.extend_from_slice(&0u16.to_be_bytes());
+        f.extend_from_slice(&dns);
+        let pkt = parse_ethernet(&f, 1_000_000).expect("dns packet");
+        assert!(pkt.dns_is_response);
+        assert_eq!(pkt.dns_txid, 0xabcd);
+        assert_eq!(pkt.dns_rcode, 3);
+        assert_eq!(pkt.dns_qtype, 1);
+        assert_eq!(pkt.app_data, "bad.test");
+
+        // Minimal Ethernet + IPv4 + TCP SYN-ACK with seq/ack/window.
+        let mut tf = Vec::new();
+        tf.extend_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        tf.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        tf.extend_from_slice(&0x0800u16.to_be_bytes());
+        tf.extend_from_slice(&[
+            0x45, 0x00, 0x00, 40, 0x00, 0x00, 0x00, 0x00, 64, 6, 0x00, 0x00,
+            10, 0, 0, 1, 10, 0, 0, 2,
+        ]);
+        tf.extend_from_slice(&443u16.to_be_bytes());
+        tf.extend_from_slice(&55555u16.to_be_bytes());
+        tf.extend_from_slice(&0x1122_3344u32.to_be_bytes());
+        tf.extend_from_slice(&0x5566_7788u32.to_be_bytes());
+        tf.extend_from_slice(&[0x50, TCP_SYN | TCP_ACK]);
+        tf.extend_from_slice(&4096u16.to_be_bytes());
+        tf.extend_from_slice(&[0, 0, 0, 0]);
+        let tpkt = parse_ethernet(&tf, 2_000_000).expect("tcp packet");
+        assert_eq!(tpkt.tcp_seq, 0x1122_3344);
+        assert_eq!(tpkt.tcp_ack, 0x5566_7788);
+        assert_eq!(tpkt.tcp_window, 4096);
     }
 
     #[test]

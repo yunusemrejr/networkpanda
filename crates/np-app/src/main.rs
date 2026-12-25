@@ -1,6 +1,6 @@
 //! networkpanda command line entry point.
 
-use np_app::backend::EngineBackend;
+use np_app::backend::{clamp_auto_scan_interval, EngineBackend, DEFAULT_AUTO_SCAN_INTERVAL_SECS};
 use np_app::export_csv;
 use np_app::gui::{self, Backend, GuiOptions, View};
 use np_app::preview::PreviewBackend;
@@ -27,7 +27,8 @@ MODES:
 OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-    --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
+    --view <NAME|0-7>     Start view: overview, devices, traffic, threats, network, timeline, patterns, dashboards
+    --scan-interval <S>   Autonomous LAN rescan interval in seconds (30-3600, default 300)
     --theme <NAME>        Theme preset: obsidian, alabaster (light), high-contrast
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
@@ -43,7 +44,7 @@ OPTIONS:
     -V, --version         Show version
 
 KEYS:
-    1-7 views   S scan network   / search   Ctrl K command palette
+    1-8 views   S rescan LAN   / search   Ctrl K omni-search   D dashboards
     Space pause live view   T cycle theme   Ctrl +/-/0 zoom   ? help
     Esc clear flow/filter/selection
 ";
@@ -64,6 +65,7 @@ struct Cli {
     csv_out: Option<PathBuf>,
     report_out: Option<PathBuf>,
     cidrs: Vec<String>,
+    scan_interval: u64,
     seed: u32,
     help: bool,
     version: bool,
@@ -87,6 +89,7 @@ impl Default for Cli {
             csv_out: None,
             report_out: None,
             cidrs: Vec::new(),
+            scan_interval: DEFAULT_AUTO_SCAN_INTERVAL_SECS,
             seed: 20_240_607,
             help: false,
             version: false,
@@ -132,11 +135,23 @@ fn parse_args() -> Result<Cli, String> {
             "--cidr" => cli.cidrs.push(value!()),
             "--view" => {
                 let v = value!();
-                cli.view = Some(
-                    View::from_name(&v)
-                        .ok_or_else(|| format!("unknown view '{v}'"))?
-                        .index(),
-                );
+                let lower = v.to_ascii_lowercase();
+                if lower == "dashboards" || lower == "dashboard" || lower == "7" {
+                    cli.view = Some(7);
+                } else {
+                    cli.view = Some(
+                        View::from_name(&v)
+                            .ok_or_else(|| format!("unknown view '{v}'"))?
+                            .index(),
+                    );
+                }
+            }
+            "--scan-interval" => {
+                let v = value!();
+                let secs = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --scan-interval value '{v}'"))?;
+                cli.scan_interval = clamp_auto_scan_interval(secs);
             }
             "--device" => {
                 let v = value!();
@@ -295,7 +310,7 @@ fn run_demo_json(cli: &Cli) -> i32 {
 }
 
 fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
-    let backend = match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
+    let backend = match EngineBackend::live_with_interval(cli.iface.clone(), cli.cidrs.clone(), cli.seed, cli.scan_interval) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("networkpanda: {e}");
@@ -364,10 +379,15 @@ fn main() {
             }
         }
     } else {
-        match EngineBackend::live(cli.iface.clone(), cli.cidrs.clone(), cli.seed) {
+        let effective_interval = if cli.scan_interval == np_app::backend::DEFAULT_AUTO_SCAN_INTERVAL_SECS {
+            Profile::load().auto_scan_interval_secs()
+        } else {
+            cli.scan_interval
+        };
+        match EngineBackend::live_with_interval(cli.iface.clone(), cli.cidrs.clone(), cli.seed, effective_interval) {
             Ok(b) => {
-                // Discover the LAN immediately so the console is useful on open.
-                b.request_scan();
+                // Zero-touch autonomous LAN discovery on launch (keeps periodic rescan active).
+                b.auto_start_scan();
                 Box::new(b)
             }
             Err(e) => {

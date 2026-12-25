@@ -1,9 +1,57 @@
+use crate::gui::views::search_box;
 use crate::gui::{theme, widgets as w, Backend, UiState};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
-use np_core::model::{Device, RiskLevel, Snapshot};
-use std::collections::BTreeMap;
+use np_core::model::{Device, LanMatrixEntry, RiskLevel, Snapshot};
+use std::collections::{BTreeMap, HashMap};
+use std::net::Ipv4Addr;
+
+const MIN_ZOOM: f32 = 0.65;
+const MAX_ZOOM: f32 = 2.4;
+
+fn clamp_zoom(z: f32) -> f32 {
+    if z.is_finite() {
+        z.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    }
+}
+
+fn has_network_filters(state: &UiState) -> bool {
+    !state.network_search.trim().is_empty()
+        || (state.network_zoom - 1.0).abs() > 0.01
+        || state.network_pan.length() > 1.0
+}
+
+fn matches_network_search(d: &Device, state: &UiState, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    state.device_label(d).to_ascii_lowercase().contains(&q)
+        || d.ip.to_string().contains(&q)
+        || d.hostname.as_deref().is_some_and(|h| h.to_ascii_lowercase().contains(&q))
+        || d.mac.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains(&q))
+        || d.vendor.as_deref().is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+        || d.device_type.to_ascii_lowercase().contains(&q)
+}
+
+fn apply_map_transform(pos: Pos2, center: Pos2, zoom: f32, pan: Vec2) -> Pos2 {
+    center + (pos - center) * clamp_zoom(zoom) + pan
+}
+
+fn p2p_edges_for_nodes<'a>(
+    lan_matrix: &'a [LanMatrixEntry],
+    pos_by_ip: &HashMap<Ipv4Addr, Pos2>,
+    gw_ip: Option<Ipv4Addr>,
+) -> Vec<(Pos2, Pos2, &'a LanMatrixEntry)> {
+    lan_matrix
+        .iter()
+        .filter(|e| Some(e.src_ip) != gw_ip && Some(e.dst_ip) != gw_ip && e.src_ip != e.dst_ip)
+        .filter_map(|e| Some((*pos_by_ip.get(&e.src_ip)?, *pos_by_ip.get(&e.dst_ip)?, e)))
+        .collect()
+}
 
 pub fn show(
     ui: &mut Ui,
@@ -20,28 +68,87 @@ pub fn show(
         return;
     }
     let compact_view = area.width() < 760.0;
+    let bar_h = 28.0;
+    let search_w = (area.width() * 0.24).clamp(160.0, 240.0);
+    let search_rect = Rect::from_min_size(area.min, Vec2::new(search_w, 26.0));
+    let _ = search_box(
+        ui,
+        search_rect,
+        &mut state.network_search,
+        "host, IP, MAC, vendor, type…",
+        &mut state.focus_network_search,
+    );
+    let mut cx = search_rect.right() + 8.0;
+    let lan_lbl = format!("LAN P2P {}", snap.lan_matrix.len());
+    let lan_w = w::measure(&painter, &lan_lbl, &theme::sans_md(10.5)) + 16.0;
+    let lan_r = Rect::from_min_size(Pos2::new(cx, area.top() + 2.0), Vec2::new(lan_w, 22.0));
+    if lan_r.right() <= area.right() {
+        if w::filter_tab(ui, &painter, lan_r, &lan_lbl, state.network_show_lan_edges, theme::info(), "net_lan_p2p") {
+            state.network_show_lan_edges = !state.network_show_lan_edges;
+        }
+        cx = lan_r.right() + 6.0;
+    }
+    for (lbl, id, delta) in [("−", "net_zm_out", -0.2_f32), ("+", "net_zm_in", 0.2_f32)] {
+        let zr = Rect::from_min_size(Pos2::new(cx, area.top() + 2.0), Vec2::new(24.0, 22.0));
+        if zr.right() <= area.right() {
+            if w::filter_tab(ui, &painter, zr, lbl, false, theme::accent(), id) {
+                state.network_zoom = clamp_zoom(state.network_zoom + delta);
+            }
+            cx = zr.right() + 4.0;
+        }
+    }
+    let ztxt = format!("{:.0}%", clamp_zoom(state.network_zoom) * 100.0);
+    let zw = w::measure(&painter, &ztxt, &theme::data(10.0)) + 6.0;
+    if cx + zw <= area.right() {
+        painter.text(Pos2::new(cx + 2.0, area.top() + 13.0), Align2::LEFT_CENTER, &ztxt, theme::data(10.0), theme::dim());
+        cx += zw + 6.0;
+    }
+    if has_network_filters(state) {
+        let cr = Rect::from_min_size(Pos2::new(cx, area.top() + 2.0), Vec2::new(82.0, 22.0));
+        if cr.right() <= area.right() {
+            if w::clear_filters_button(ui, &painter, cr, "net_clear_filters") {
+                state.network_search.clear();
+                state.network_zoom = 1.0;
+                state.network_pan = Vec2::ZERO;
+            }
+            cx = cr.right() + 8.0;
+        }
+    }
+    let probe_summary = format!(
+        "GW {} · loss {:.0}% · IPv6 {} hosts",
+        w::format_ms(snap.probes.gateway_rtt_ms),
+        snap.probes.gateway_loss_pct,
+        snap.ipv6.active_hosts
+    );
+    let pw = w::measure(&painter, &probe_summary, &theme::data(10.0));
+    if area.right() - pw > cx + 8.0 {
+        painter.text(Pos2::new(area.right(), area.top() + 13.0), Align2::RIGHT_CENTER, probe_summary, theme::data(10.0), theme::faint());
+    }
+
+    let body_top = area.top() + bar_h + 8.0;
+    let body_h = (area.bottom() - body_top).max(160.0);
     let gap = if compact_view { 14.0 } else { 24.0 };
     let bottom_h = if compact_view {
-        (area.height() * 0.29).clamp(140.0, 168.0)
+        (body_h * 0.30).clamp(132.0, 162.0)
     } else {
-        (area.height() * 0.25).clamp(126.0, 160.0)
+        (body_h * 0.26).clamp(124.0, 158.0)
     };
-    let top_h = (area.height() - bottom_h - gap).max(180.0);
-    let bottom_top = area.top() + top_h + gap;
+    let top_h = (body_h - bottom_h - gap).max(160.0);
+    let bottom_top = body_top + top_h + gap;
     let bottom_h = (area.bottom() - bottom_top).max(60.0);
     let left_w = (area.width() * if compact_view { 0.56 } else { 0.62 }).floor();
     let right_w = area.width() - left_w - gap;
 
-    let map_rect = Rect::from_min_size(area.min, Vec2::new(left_w, top_h));
+    let map_rect = Rect::from_min_size(Pos2::new(area.left(), body_top), Vec2::new(left_w, top_h));
     let right_x = area.left() + left_w + gap;
     let scan_h = if compact_view {
         (top_h * 0.32).clamp(112.0, 124.0)
     } else {
         (top_h * 0.30).clamp(132.0, 148.0)
     };
-    let scan_rect = Rect::from_min_size(Pos2::new(right_x, area.top()), Vec2::new(right_w, scan_h));
+    let scan_rect = Rect::from_min_size(Pos2::new(right_x, body_top), Vec2::new(right_w, scan_h));
     let ml_rect = Rect::from_min_size(
-        Pos2::new(right_x, area.top() + scan_h + gap),
+        Pos2::new(right_x, body_top + scan_h + gap),
         Vec2::new(right_w, (top_h - scan_h - gap).max(80.0)),
     );
     let bottom_rect = Rect::from_min_size(
@@ -515,28 +622,58 @@ fn draw_map(
         .fold(0.0f32, f32::max)
         .max(0.5);
 
+    let search_active = !state.network_search.trim().is_empty();
+    let query_copy = state.network_search.clone();
     let compact = content.width() < 330.0;
     let bottom = content.bottom();
     let focus_ip = state.selected_device;
     let mut hovered_node: Option<&Device> = None;
     let more: usize;
     if compact {
+        let filtered_others: Vec<&Device> = others
+            .iter()
+            .copied()
+            .filter(|d| matches_network_search(d, state, &query_copy))
+            .collect();
         let (hovered, hidden) =
-            draw_compact_topology(ui, painter, content, snap, state, gw, local, &others);
+            draw_compact_topology(ui, painter, content, snap, state, gw, local, &filtered_others);
         hovered_node = hovered;
         more = hidden;
     } else {
-    let cx = content.center().x;
-    let top = content.top();
     let footer_h = 28.0;
     let map_bottom = bottom - footer_h;
+    let canvas_rect = Rect::from_min_max(content.min, Pos2::new(content.right(), map_bottom));
+    let canvas_resp = ui.interact(canvas_rect, ui.scope_id().with("topo_pan_canvas"), Sense::drag());
+    if canvas_resp.dragged() {
+        let d = canvas_resp.drag_delta();
+        let lim_x = content.width() * 0.75;
+        let lim_y = canvas_rect.height() * 0.75;
+        state.network_pan = Vec2::new(
+            (state.network_pan.x + d.x).clamp(-lim_x, lim_x),
+            (state.network_pan.y + d.y).clamp(-lim_y, lim_y),
+        );
+    }
+    if canvas_resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.5 {
+            state.network_zoom = clamp_zoom(state.network_zoom * (1.0 + scroll_y * 0.002));
+        }
+    }
+    let zoom = clamp_zoom(state.network_zoom);
+    let pan = state.network_pan;
+    let map_center = canvas_rect.center();
+    let xf = |p: Pos2| apply_map_transform(p, map_center, zoom, pan);
+    let map_painter = painter.with_clip_rect(canvas_rect);
+    let painter = &map_painter;
+    let cx = content.center().x;
+    let top = content.top();
     let col_off = (content.width() * 0.195).clamp(86.0, 128.0);
     let gw_y = top + 46.0;
-    let gw_pos = gw.map(|_| Pos2::new(cx, gw_y));
+    let gw_pos = gw.map(|_| xf(Pos2::new(cx, gw_y)));
     let y_start = top + 76.0;
     let y_end = (map_bottom - 22.0).max(y_start + 12.0);
     let local_y = (gw_y + (map_bottom - gw_y) * 0.48).clamp(gw_y + 42.0, (map_bottom - 48.0).max(gw_y + 42.0));
-    let local_pos = local.map(|_| Pos2::new(cx, local_y));
+    let local_pos = local.map(|_| xf(Pos2::new(cx, local_y)));
     let rows_cap = ((y_end - y_start + 38.0) / 38.0).floor().clamp(2.0, 7.0) as usize;
     let max_others = rows_cap * 2;
     let shown = others.len().min(max_others);
@@ -550,15 +687,19 @@ fn draw_map(
     let hub = gw_pos.or(local_pos);
 
     let mut positions: Vec<(Pos2, &Device, bool, bool)> = Vec::new();
+    let mut pos_by_ip: HashMap<Ipv4Addr, Pos2> = HashMap::new();
     if let (Some(g), Some(pos)) = (gw, gw_pos) {
         positions.push((pos, g, false, true));
+        pos_by_ip.insert(g.ip, pos);
     }
     if let (Some(l), Some(pos)) = (local, local_pos) {
         if let Some(gpos) = gw_pos {
-            let dimmed = focus_ip.is_some() && focus_ip != Some(l.ip) && gw.is_none_or(|g| focus_ip != Some(g.ip));
+            let dimmed = (focus_ip.is_some() && focus_ip != Some(l.ip) && gw.is_none_or(|g| focus_ip != Some(g.ip)))
+                || (search_active && !matches_network_search(l, state, &query_copy));
             draw_edge_flow(painter, gpos, pos, 11.0, 11.0, l, max_rate, dimmed, state.paused, time, 0);
         }
         positions.push((pos, l, false, false));
+        pos_by_ip.insert(l.ip, pos);
     }
     for (i, d) in others.iter().take(shown).enumerate() {
         let left_side = i % 2 == 0;
@@ -569,15 +710,28 @@ fn draw_map(
             cx + col_off
         };
         let y = y_start + row as f32 * spacing;
-        let pos = Pos2::new(x, y);
+        let pos = xf(Pos2::new(x, y));
         if let Some(hub_pos) = hub {
             let rate = d.down_mbps + d.up_mbps;
             let norm = (rate / max_rate).clamp(0.0, 1.0);
             let node_r = 5.5 + norm * 4.5;
-            let dimmed = focus_ip.is_some() && focus_ip != Some(d.ip) && gw.is_none_or(|g| focus_ip != Some(g.ip));
+            let dimmed = (focus_ip.is_some() && focus_ip != Some(d.ip) && gw.is_none_or(|g| focus_ip != Some(g.ip)))
+                || (search_active && !matches_network_search(d, state, &query_copy));
             draw_edge_flow(painter, hub_pos, pos, 11.0, node_r + 3.0, d, max_rate, dimmed, state.paused, time, i + 1);
         }
         positions.push((pos, d, true, false));
+        pos_by_ip.insert(d.ip, pos);
+    }
+    if state.network_show_lan_edges && !snap.lan_matrix.is_empty() {
+        let gw_ip = gw.map(|g| g.ip);
+        let edges = p2p_edges_for_nodes(&snap.lan_matrix, &pos_by_ip, gw_ip);
+        let max_bytes = edges.iter().map(|(_, _, e)| e.bytes).max().unwrap_or(1).max(1);
+        for (a, b, entry) in edges {
+            let norm = (entry.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0);
+            let dim_edge = focus_ip.is_some() && focus_ip != Some(entry.src_ip) && focus_ip != Some(entry.dst_ip);
+            let alpha = if dim_edge { 35 } else { (75.0 + norm * 125.0) as u8 };
+            painter.line_segment([a, b], Stroke::new(1.0 + norm * 1.6, theme::alpha(theme::info(), alpha)));
+        }
     }
 
     let label_max = if compact {
@@ -629,7 +783,8 @@ fn draw_map(
             state.selected_device = Some(d.ip);
         }
         let selected = focus_ip == Some(d.ip);
-        let dimmed = focus_ip.is_some() && !selected;
+        let search_miss = search_active && !matches_network_search(d, state, &query_copy);
+        let dimmed = (focus_ip.is_some() && !selected) || search_miss;
         let name = state.device_label(d);
         let label_col = if selected || hovered {
             theme::accent()
@@ -878,7 +1033,7 @@ fn draw_scan(
     snap: &Snapshot,
     state: &mut UiState,
     backend: &dyn Backend,
-    time: f64,
+    _time: f64,
 ) {
     let running = snap.scan.running;
     let status_right = if running {
@@ -922,16 +1077,13 @@ fn draw_scan(
             Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );
-        let spin_c = Pos2::new(btn.left() + 14.0, btn.center().y);
-        let a0 = (time * 4.5) as f32;
-        for k in 0..8 {
-            let ang = a0 + k as f32 * std::f32::consts::TAU / 8.0;
-            let p = spin_c + Vec2::new(ang.cos(), ang.sin()) * 4.0;
-            let a = (50 + k * 24) as u8;
-            painter.circle_filled(p, 1.1, theme::alpha(theme::accent(), a));
-        }
+        painter.rect_filled(
+            Rect::from_min_size(btn.min, Vec2::new(3.0, btn.height())),
+            CornerRadius::ZERO,
+            theme::accent(),
+        );
         painter.text(
-            Pos2::new(btn.center().x + 6.0, btn.center().y),
+            btn.center(),
             Align2::CENTER_CENTER,
             "Scanning…",
             theme::sans_md(11.0),
@@ -971,7 +1123,7 @@ fn draw_scan(
             if chov { theme::text() } else { theme::critical() },
         );
         if cresp.clicked() {
-            backend.request_scan_cancel();
+            backend.cancel_scan();
             state.toast("Cancelling scan…");
         }
         if chov {
@@ -1669,11 +1821,24 @@ fn draw_discovery(painter: &egui::Painter, rect: Rect, snap: &Snapshot, state: &
                 break;
             }
             let drops = iface.rx_dropped + iface.tx_dropped;
-            let speed = iface.speed_mbps.map(|s| format!(" {s}M")).unwrap_or_default();
-            let row = if drops > 0 {
-                format!("{} {} {drops} drop", iface.name, iface.operstate)
+            let errs = iface.rx_errors + iface.tx_errors;
+            let state_lbl = if iface.is_up { "up" } else { "down" };
+            let row = if !iface.is_up {
+                format!("{} down", iface.name)
+            } else if drops > 0 || errs > 0 {
+                format!(
+                    "{} {state_lbl} · ↓{} ↑{} Mbps · {drops} drop · {errs} err",
+                    iface.name,
+                    w::mbps(iface.rx_mbps),
+                    w::mbps(iface.tx_mbps)
+                )
             } else {
-                format!("{} {}{}", iface.name, iface.operstate, speed)
+                format!(
+                    "{} {state_lbl} · ↓{} ↑{} Mbps",
+                    iface.name,
+                    w::mbps(iface.rx_mbps),
+                    w::mbps(iface.tx_mbps)
+                )
             };
             let col = if !iface.is_up {
                 theme::faint()
@@ -1723,5 +1888,27 @@ mod tests {
                 .count()
                 >= 4
         );
+    }
+
+    #[test]
+    fn network_search_zoom_and_p2p_edges_behave_cleanly() {
+        let snap = PreviewBackend::new().snapshot();
+        let mut state = UiState::default();
+        assert!(!has_network_filters(&state));
+        assert_eq!(clamp_zoom(0.1), MIN_ZOOM);
+        assert_eq!(clamp_zoom(9.0), MAX_ZOOM);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        state.network_zoom = 1.4;
+        assert!(has_network_filters(&state));
+        let first = &snap.devices[0];
+        assert!(matches_network_search(first, &state, &first.ip.to_string()));
+        assert!(!matches_network_search(first, &state, "zzz-never-matches"));
+        let mut map = HashMap::new();
+        for (i, d) in snap.devices.iter().enumerate() {
+            map.insert(d.ip, Pos2::new(i as f32 * 20.0, 50.0));
+        }
+        let gw = snap.devices.iter().find(|d| d.is_gateway).map(|d| d.ip);
+        let edges = p2p_edges_for_nodes(&snap.lan_matrix, &map, gw);
+        assert!(edges.iter().all(|(_, _, e)| Some(e.src_ip) != gw && Some(e.dst_ip) != gw));
     }
 }

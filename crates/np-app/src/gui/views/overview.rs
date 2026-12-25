@@ -1,3 +1,4 @@
+use crate::gui::views::search_box;
 use crate::gui::{charts, theme, widgets as w, OverviewChartMode, UiState, View};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -217,7 +218,7 @@ fn first_action_for(verdict: &str) -> &'static str {
 }
 
 fn dispatch_first_action(state: &mut UiState, snap: &Snapshot, verdict: &str) {
-    let (_, crit_active, high_active, _) = count_severities(snap, state);
+    let (crit_active, high_active, _, _) = count_severities(snap, state);
     match verdict {
         "Act now" => {
             state.view = View::Threats;
@@ -275,8 +276,9 @@ fn draw_vitals(
     let up_now = t.up_mbps;
     let session_down: u64 = snap.devices.iter().map(|d| d.bytes_down).sum();
     let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
-    let down_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
-    let up_hist: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
+    let win_slice = charts::slice_window(&snap.traffic_history, snap.now, state.time_window.secs(), |s| s.t);
+    let down_hist: Vec<f32> = win_slice.iter().map(|s| s.down_mbps).collect();
+    let up_hist: Vec<f32> = win_slice.iter().map(|s| s.up_mbps).collect();
     let (crit_active, high_active, active_count, muted) = count_severities(snap, state);
     let mute_note = if muted == 1 {
         " · 1 muted finding".to_owned()
@@ -329,7 +331,7 @@ fn draw_vitals(
         return;
     }
 
-    let widths = [0.19, 0.21, 0.21, 0.39];
+    let widths = [0.20, 0.21, 0.21, 0.38];
     let mut x = rect.left();
     let usable = rect.width();
     let cy = rect.top() + 49.0;
@@ -338,16 +340,19 @@ fn draw_vitals(
         if i > 0 {
             painter.line_segment(
                 [
-                    Pos2::new(x - 10.0, rect.top() + 14.0),
-                    Pos2::new(x - 10.0, rect.bottom() - 14.0),
+                    Pos2::new(x, rect.top() + 14.0),
+                    Pos2::new(x, rect.bottom() - 14.0),
                 ],
                 Stroke::new(1.0, theme::border()),
             );
         }
+        let ix = if i == 0 { x } else { x + 16.0 };
+        let ir = if i == 3 { x + cw } else { x + cw - 16.0 };
+        let iw = (ir - ix).max(48.0);
         match i {
             0 => {
                 painter.text(
-                    Pos2::new(x, cy - 26.0),
+                    Pos2::new(ix, cy - 26.0),
                     Align2::LEFT_CENTER,
                     "Devices",
                     theme::sans_md(11.0),
@@ -356,7 +361,7 @@ fn draw_vitals(
                 let dev_val = t.devices.to_string();
                 let dev_font = theme::display(28.0);
                 painter.text(
-                    Pos2::new(x, cy + 2.0),
+                    Pos2::new(ix, cy + 2.0),
                     Align2::LEFT_CENTER,
                     &dev_val,
                     dev_font.clone(),
@@ -364,14 +369,14 @@ fn draw_vitals(
                 );
                 let dev_w = w::measure(painter, &dev_val, &dev_font);
                 let flow_note = if t.ipv6_packets > 0 {
-                    format!("{} flows · IPv6 {} pkts", t.flows_active, w::compact_count(t.ipv6_packets))
+                    format!("{} flows · IPv6 {}", t.flows_active, w::compact_count(t.ipv6_packets))
                 } else {
                     format!("{} active flows", t.flows_active)
                 };
-                let flow_max = cw - dev_w - 28.0;
+                let flow_max = iw - dev_w - 12.0;
                 if flow_max > 56.0 {
                     painter.text(
-                        Pos2::new(x + cw - 16.0, cy + 6.0),
+                        Pos2::new(ir, cy + 6.0),
                         Align2::RIGHT_CENTER,
                         w::fit_text(painter, &flow_note, &theme::data(10.0), flow_max),
                         theme::data(10.0),
@@ -379,7 +384,7 @@ fn draw_vitals(
                     );
                 }
                 painter.text(
-                    Pos2::new(x, cy + 26.0),
+                    Pos2::new(ix, cy + 26.0),
                     Align2::LEFT_CENTER,
                     w::fit_text(
                         painter,
@@ -390,20 +395,22 @@ fn draw_vitals(
                             if flagged == 1 { "device" } else { "devices" }
                         ),
                         &theme::sans(11.0),
-                        cw - 16.0,
+                        iw,
                     ),
                     theme::sans(11.0),
                     theme::dim(),
                 );
             }
             1 | 2 => {
-                let (label, value, col, session, hist) = if i == 1 {
-                    ("Down", down_now, theme::download(), session_down, &down_hist)
+                let (label, value, col, session, hist, extra_vital) = if i == 1 {
+                    let rtt = snap.transport.rtt_ms_p50.map(|v| format!(" · RTT {}", w::format_ms(Some(v)))).unwrap_or_default();
+                    ("Down", down_now, theme::download(), session_down, &down_hist, rtt)
                 } else {
-                    ("Up", up_now, theme::upload(), session_up, &up_hist)
+                    let dns = snap.dns.latency_ms_p50.map(|v| format!(" · DNS {}", w::format_ms(Some(v)))).unwrap_or_default();
+                    ("Up", up_now, theme::upload(), session_up, &up_hist, dns)
                 };
                 painter.text(
-                    Pos2::new(x, cy - 26.0),
+                    Pos2::new(ix, cy - 26.0),
                     Align2::LEFT_CENTER,
                     label,
                     theme::sans_md(11.0),
@@ -412,7 +419,7 @@ fn draw_vitals(
                 let val = w::mbps(value);
                 let val_font = theme::display(28.0);
                 painter.text(
-                    Pos2::new(x, cy + 2.0),
+                    Pos2::new(ix, cy + 2.0),
                     Align2::LEFT_CENTER,
                     &val,
                     val_font.clone(),
@@ -423,28 +430,29 @@ fn draw_vitals(
                 let unit_font = theme::sans(10.5);
                 let uw = w::measure(painter, unit, &unit_font);
                 painter.text(
-                    Pos2::new(x + vw + 8.0, cy + 9.0),
+                    Pos2::new(ix + vw + 7.0, cy + 9.0),
                     Align2::LEFT_CENTER,
                     unit,
                     unit_font,
                     theme::faint(),
                 );
-                let spark_w = 64.0;
-                if vw + 8.0 + uw + 18.0 + spark_w < cw - 12.0 && hist.len() >= 2 {
+                let spark_avail = iw - (vw + 7.0 + uw + 14.0);
+                if spark_avail >= 44.0 && hist.len() >= 2 {
+                    let spark_w = spark_avail.min(64.0);
                     let spark = Rect::from_min_size(
-                        Pos2::new(x + cw - spark_w - 4.0, cy - 8.0),
+                        Pos2::new(ir - spark_w, cy - 8.0),
                         Vec2::new(spark_w, 20.0),
                     );
                     w::sparkline(painter, spark, hist, col);
                 }
                 painter.text(
-                    Pos2::new(x, cy + 26.0),
+                    Pos2::new(ix, cy + 26.0),
                     Align2::LEFT_CENTER,
                     w::fit_text(
                         painter,
-                        &format!("{} this session", w::human_bytes(session)),
+                        &format!("{}{extra_vital}", w::human_bytes(session)),
                         &theme::sans(11.0),
-                        cw - 16.0,
+                        iw,
                     ),
                     theme::sans(11.0),
                     theme::dim(),
@@ -452,7 +460,7 @@ fn draw_vitals(
             }
             _ => {
                 painter.text(
-                    Pos2::new(x, cy - 26.0),
+                    Pos2::new(ix, cy - 26.0),
                     Align2::LEFT_CENTER,
                     "Verdict",
                     theme::sans_md(11.0),
@@ -460,24 +468,24 @@ fn draw_vitals(
                 );
                 let cta_font = theme::sans_sb(11.5);
                 let action_w = w::measure(painter, &action, &cta_font);
-                let cta_w = (action_w + 24.0).clamp(96.0, (cw * 0.56).max(96.0));
+                let cta_w = (action_w + 24.0).clamp(96.0, (iw * 0.54).max(96.0));
                 let cta = Rect::from_min_size(
-                    Pos2::new(x + cw - cta_w - 4.0, cy - 12.0),
+                    Pos2::new(ir - cta_w, cy - 12.0),
                     Vec2::new(cta_w, 28.0),
                 );
                 let verdict_font = theme::display(25.0);
-                let max_verdict_w = (cta.left() - 12.0 - x).max(40.0);
+                let max_verdict_w = (cta.left() - 12.0 - ix).max(40.0);
                 painter.text(
-                    Pos2::new(x, cy + 2.0),
+                    Pos2::new(ix, cy + 2.0),
                     Align2::LEFT_CENTER,
                     w::fit_text(painter, &verdict, &verdict_font, max_verdict_w),
                     verdict_font,
                     verdict_col,
                 );
                 painter.text(
-                    Pos2::new(x, cy + 26.0),
+                    Pos2::new(ix, cy + 26.0),
                     Align2::LEFT_CENTER,
-                    w::fit_text(painter, &detail_line, &theme::sans(11.0), cw - 16.0),
+                    w::fit_text(painter, &detail_line, &theme::sans(11.0), iw),
                     theme::sans(11.0),
                     theme::dim(),
                 );
@@ -768,7 +776,8 @@ fn draw_traffic_section(
     let down_now = snap.totals.down_mbps;
     let up_now = snap.totals.up_mbps;
     let meta = format!(
-        "last 2 min · {} pkt/s",
+        "{} · {} pkt/s",
+        overview_window_label(state.time_window.secs()),
         w::compact_count(snap.capture.packet_rate.round().max(0.0) as u64)
     );
     let content = section_header(painter, rect, "Traffic", &meta);
@@ -791,22 +800,9 @@ fn draw_traffic_section(
                 format!("Up {} Mbps", w::mbps(up_now))
             };
             let lfont = if tight { theme::data_md(10.0) } else { theme::sans_md(11.0) };
-            lx += w::legend_item(
-                painter,
-                Pos2::new(lx, ly),
-                theme::download(),
-                &dn_lbl,
-                lfont.clone(),
-                theme::download(),
-            ) + if tight { 10.0 } else { 16.0 };
-            w::legend_item(
-                painter,
-                Pos2::new(lx, ly),
-                theme::upload(),
-                &up_lbl,
-                lfont,
-                theme::upload(),
-            );
+            lx += draw_line_legend(painter, Pos2::new(lx, ly + 6.0), theme::download(), &dn_lbl, lfont.clone())
+                + if tight { 10.0 } else { 16.0 };
+            draw_line_legend(painter, Pos2::new(lx, ly + 6.0), theme::upload(), &up_lbl, lfont);
         }
         OverviewChartMode::Classes => {
             painter.text(
@@ -875,38 +871,39 @@ fn draw_traffic_section(
             state.overview_chart = *mode;
         }
     }
+    let mut jump_right = tog_rect.left() - 8.0;
     if !snap.patterns.is_empty() && content.width() > 440.0 {
         let pat_txt = format!("{} patterns →", snap.patterns.len());
-        let pw = painter
-            .layout_no_wrap(pat_txt.clone(), theme::sans_md(9.5), theme::info())
-            .size()
-            .x
-            + 12.0;
-        let pr = Rect::from_min_size(
-            Pos2::new(tog_rect.left() - pw - 8.0, ly - 3.0),
-            Vec2::new(pw, 18.0),
-        );
+        let pw = w::measure(painter, &pat_txt, &theme::sans_md(9.5)) + 12.0;
+        let pr = Rect::from_min_size(Pos2::new(jump_right - pw, ly - 3.0), Vec2::new(pw, 18.0));
         let resp = ui.interact(pr, ui.scope_id().with("ov_open_patterns"), Sense::click());
-        painter.rect_filled(
-            pr,
-            CornerRadius::same(2),
-            if resp.hovered() { theme::raised() } else { theme::panel2() },
-        );
-        painter.rect_stroke(
-            pr,
-            CornerRadius::same(2),
-            Stroke::new(1.0, theme::border()),
-            StrokeKind::Inside,
-        );
+        painter.rect_filled(pr, CornerRadius::same(2), if resp.hovered() { theme::raised() } else { theme::panel2() });
+        painter.rect_stroke(pr, CornerRadius::same(2), Stroke::new(1.0, theme::border()), StrokeKind::Inside);
         painter.text(pr.center(), Align2::CENTER_CENTER, pat_txt, theme::sans_md(9.5), theme::info());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            state.view = View::Patterns;
-        }
+        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+        if resp.clicked() { state.view = View::Patterns; }
+        jump_right = pr.left() - 6.0;
+    }
+    if content.width() > 540.0 {
+        let dtxt = "Dashboards →";
+        let dw = w::measure(painter, dtxt, &theme::sans_md(9.5)) + 12.0;
+        let dr = Rect::from_min_size(Pos2::new(jump_right - dw, ly - 3.0), Vec2::new(dw, 18.0));
+        let resp = ui.interact(dr, ui.scope_id().with("ov_open_dashboards"), Sense::click());
+        painter.rect_filled(dr, CornerRadius::same(2), if resp.hovered() { theme::raised() } else { theme::panel2() });
+        painter.rect_stroke(dr, CornerRadius::same(2), Stroke::new(1.0, theme::border()), StrokeKind::Inside);
+        painter.text(dr.center(), Align2::CENTER_CENTER, dtxt, theme::sans_md(9.5), theme::accent());
+        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+        if resp.clicked() { state.view = View::Dashboards; }
     }
 
+    let win_secs = state.time_window.secs();
+    let traffic_slice = charts::slice_window(&snap.traffic_history, snap.now, win_secs, |s| s.t);
+    let class_slice = charts::slice_window(&snap.class_history, snap.now, win_secs, |s| s.t);
+    let span_secs = if win_secs == 0 {
+        (traffic_slice.len().saturating_sub(1)).max(1) as f32
+    } else {
+        win_secs as f32
+    };
     let chart_area =
         Rect::from_min_max(Pos2::new(content.left(), content.top() + 22.0), content.max);
     match state.overview_chart {
@@ -915,10 +912,10 @@ fn draw_traffic_section(
                 ui,
                 painter,
                 chart_area,
-                &snap.traffic_history,
+                traffic_slice,
                 &snap.events,
                 snap.now,
-                120.0,
+                span_secs,
                 "ov_throughput",
             );
         }
@@ -927,12 +924,19 @@ fn draw_traffic_section(
                 ui,
                 painter,
                 chart_area,
-                &snap.class_history,
+                class_slice,
                 &snap.class_totals,
             );
         }
         OverviewChartMode::Packets => {
-            charts::packet_rate_chart(ui, painter, chart_area, &snap.traffic_history, 120.0);
+            charts::packet_rate_chart(
+                ui,
+                painter,
+                chart_area,
+                traffic_slice,
+                span_secs,
+                "ov_pps_chart",
+            );
         }
     }
 }
@@ -947,7 +951,12 @@ fn draw_devices_section(
     if rect.height() < 76.0 || rect.width() < 200.0 {
         return;
     }
-    let mut devices: Vec<&Device> = snap.devices.iter().collect();
+    let q = state.overview_search.trim().to_owned();
+    let mut devices: Vec<&Device> = snap
+        .devices
+        .iter()
+        .filter(|d| device_matches_overview_search(d, &state.device_label(d), &q))
+        .collect();
     devices.sort_by(|a, b| {
         let ar = a.down_mbps + a.up_mbps;
         let br = b.down_mbps + b.up_mbps;
@@ -960,23 +969,33 @@ fn draw_devices_section(
             })
             .then_with(|| a.ip.cmp(&b.ip))
     });
-    let content = section_header(
-        painter,
-        rect,
-        "Devices",
-        &format!("{} known · by current rate", devices.len()),
-    );
+    let meta_lbl = if q.is_empty() {
+        format!("{} known · by current rate", devices.len())
+    } else {
+        format!("{} of {} matching", devices.len(), snap.devices.len())
+    };
+    let content = section_header(painter, rect, "Devices", &meta_lbl);
+    if rect.width() >= 380.0 {
+        let sw = (rect.width() * 0.24).clamp(118.0, 178.0);
+        let sx = rect.left() + 72.0;
+        let sr = Rect::from_min_size(Pos2::new(sx, rect.top() + 1.0), Vec2::new(sw, 22.0));
+        search_box(ui, sr, &mut state.overview_search, "Filter devices…", &mut state.focus_overview_search);
+        if !state.overview_search.is_empty() && sx + sw + 92.0 < rect.right() - 120.0 {
+            let cr = Rect::from_min_size(Pos2::new(sr.right() + 6.0, rect.top() + 1.0), Vec2::new(82.0, 22.0));
+            if w::clear_filters_button(ui, painter, cr, "ov_clear_dev_search") {
+                state.overview_search.clear();
+            }
+        }
+    }
     if content.height() < 28.0 {
         return;
     }
     if devices.is_empty() {
-        painter.text(
-            content.center(),
-            Align2::CENTER_CENTER,
-            "No devices yet — run a network scan",
-            theme::sans(12.0),
-            theme::faint(),
-        );
+        if q.is_empty() {
+            w::empty_state(painter, content, "No devices yet", "Autonomous scan runs automatically on startup");
+        } else {
+            w::empty_state(painter, content, "No devices match filter", "Clear the search box to show all hosts");
+        }
         return;
     }
 
@@ -1612,6 +1631,45 @@ fn draw_compact_finding_row(
     }
 }
 
+fn overview_window_label(secs: u16) -> String {
+    if secs == 0 {
+        "full session".to_owned()
+    } else if secs.is_multiple_of(60) {
+        format!("last {}m", secs / 60)
+    } else {
+        format!("last {secs}s")
+    }
+}
+
+fn device_matches_overview_search(d: &Device, label: &str, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    label.to_ascii_lowercase().contains(&q)
+        || d.hostname.as_deref().is_some_and(|h| h.to_ascii_lowercase().contains(&q))
+        || d.ip.to_string().contains(&q)
+        || d.device_type.to_ascii_lowercase().contains(&q)
+        || d.vendor.as_deref().is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+        || d.risk_level.label().to_ascii_lowercase().contains(&q)
+}
+
+fn draw_line_legend(
+    painter: &egui::Painter,
+    pos: Pos2,
+    color: Color32,
+    label: &str,
+    font: egui::FontId,
+) -> f32 {
+    painter.line_segment(
+        [Pos2::new(pos.x, pos.y), Pos2::new(pos.x + 12.0, pos.y)],
+        Stroke::new(2.0, color),
+    );
+    let tx = pos.x + 17.0;
+    painter.text(Pos2::new(tx, pos.y), Align2::LEFT_CENTER, label, font.clone(), color);
+    17.0 + w::measure(painter, label, &font)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1747,5 +1805,27 @@ mod count_tests {
         let state2 = UiState::default();
         let (c2, h2, a2, m2) = count_severities(&snap, &state2);
         assert_eq!((c2, h2, a2, m2), (2, 1, 5, 0));
+    }
+
+    #[test]
+    fn overview_window_label_and_device_search_behave_cleanly() {
+        assert_eq!(overview_window_label(0), "full session");
+        assert_eq!(overview_window_label(60), "last 1m");
+        assert_eq!(overview_window_label(300), "last 5m");
+        assert_eq!(overview_window_label(600), "last 10m");
+        let d = Device {
+            ip: std::net::Ipv4Addr::new(192, 168, 140, 201),
+            hostname: Some("IPC-001".to_owned()),
+            device_type: "camera".to_owned(),
+            vendor: Some("Hikvision".to_owned()),
+            risk_level: np_core::model::RiskLevel::Critical,
+            ..Device::default()
+        };
+        assert!(device_matches_overview_search(&d, "Front Cam", ""));
+        assert!(device_matches_overview_search(&d, "Front Cam", "front"));
+        assert!(device_matches_overview_search(&d, "Front Cam", "140.201"));
+        assert!(device_matches_overview_search(&d, "Front Cam", "camera"));
+        assert!(device_matches_overview_search(&d, "Front Cam", "critical"));
+        assert!(!device_matches_overview_search(&d, "Front Cam", "printer"));
     }
 }

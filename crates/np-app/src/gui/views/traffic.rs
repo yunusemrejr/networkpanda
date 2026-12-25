@@ -14,16 +14,66 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         return;
     }
 
-    // ---- Filter band: search ----
-    let search_w = (area.width() * 0.30).clamp(210.0, 340.0);
+    // ---- Filter band: search + protocol / TLS / problems filters ----
+    let search_w = (area.width() * 0.28).clamp(180.0, 310.0);
     let search_rect = Rect::from_min_size(area.min, Vec2::new(search_w, 27.0));
     let _ = search_box(
         ui,
         search_rect,
         &mut state.traffic_search,
-        "ip, host, port, protocol, class…",
+        "ip, host, :port, proto, tls, owner…",
         &mut state.focus_traffic_search,
     );
+    let proto_bar = Rect::from_min_size(
+        Pos2::new(search_rect.right() + 10.0, area.top() + 2.0),
+        Vec2::new((area.right() - search_rect.right() - 10.0).max(0.0), 24.0),
+    );
+    if proto_bar.width() >= 180.0 {
+        let mut px = proto_bar.left();
+        for (lbl, val) in [("All L4", None), ("TCP", Some("TCP")), ("UDP", Some("UDP")), ("ICMP", Some("ICMP"))] {
+            let bw = w::measure(&painter, lbl, &theme::sans_md(10.5)) + 14.0;
+            if px + bw > proto_bar.right() { break; }
+            let active = state.traffic_proto.as_deref().map(|p| p.eq_ignore_ascii_case(val.unwrap_or(""))).unwrap_or(val.is_none());
+            let br = Rect::from_min_size(Pos2::new(px, proto_bar.top()), Vec2::new(bw, 22.0));
+            if w::filter_tab(ui, &painter, br, lbl, active, theme::download(), &format!("tr_proto_{lbl}")) {
+                state.traffic_proto = val.map(str::to_owned);
+            }
+            px += bw + 4.0;
+        }
+        for (lbl, active, col, salt, kind) in [
+            ("TLS", state.traffic_tls_only, theme::info(), "tr_tls_only", 0u8),
+            ("Problems", state.traffic_problems_only, theme::warn(), "tr_prob_only", 1u8),
+        ] {
+            let bw = w::measure(&painter, lbl, &theme::sans_md(10.5)) + 14.0;
+            if px + bw > proto_bar.right() { break; }
+            let br = Rect::from_min_size(Pos2::new(px, proto_bar.top()), Vec2::new(bw, 22.0));
+            if w::filter_tab(ui, &painter, br, lbl, active, col, salt) {
+                if kind == 0 {
+                    state.traffic_tls_only = !state.traffic_tls_only;
+                } else {
+                    state.traffic_problems_only = !state.traffic_problems_only;
+                }
+            }
+            px += bw + 4.0;
+        }
+        let has_tr_filters = !state.traffic_search.is_empty()
+            || state.traffic_class.is_some()
+            || state.traffic_scope != TrafficScope::All
+            || state.traffic_proto.is_some()
+            || state.traffic_tls_only
+            || state.traffic_problems_only;
+        if has_tr_filters && px + 78.0 <= proto_bar.right() + 2.0 {
+            let clr = Rect::from_min_size(Pos2::new(proto_bar.right() - 78.0, proto_bar.top()), Vec2::new(78.0, 22.0));
+            if w::clear_filters_button(ui, &painter, clr, "tr_clear_filters") {
+                state.traffic_search.clear();
+                state.traffic_class = None;
+                state.traffic_scope = TrafficScope::All;
+                state.traffic_proto = None;
+                state.traffic_tls_only = false;
+                state.traffic_problems_only = false;
+            }
+        }
+    }
 
     // ---- Filter band: class chips ----
     let classes = class_options(snap);
@@ -76,11 +126,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     );
     let query = state.traffic_search.trim().to_ascii_lowercase();
     let want_class = state.traffic_class.as_deref();
-    // Counts for each scope under the current search/class filters.
+    // Counts for each scope under the current search/class/protocol/TLS/problems filters.
     let base_filtered: Vec<&FlowView> = snap
         .flows
         .iter()
-        .filter(|f| flow_matches_base(f, want_class, &query))
+        .filter(|f| flow_matches_filters(f, want_class, state.traffic_proto.as_deref(), state.traffic_tls_only, state.traffic_problems_only, &query))
         .collect();
     let scope_counts = |scope: TrafficScope| -> usize {
         base_filtered
@@ -116,12 +166,9 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     // ---- Visible flows + sorting ----
-    let mut filtered: Vec<&FlowView> = snap
-        .flows
-        .iter()
-        .filter(|f| {
-            flow_matches_base(f, want_class, &query) && state.traffic_scope.matches(f, snap.now)
-        })
+    let mut filtered: Vec<&FlowView> = base_filtered
+        .into_iter()
+        .filter(|f| state.traffic_scope.matches(f, snap.now))
         .collect();
     sort_flows(&mut filtered, snap, state);
 
@@ -331,7 +378,67 @@ fn flow_matches_base(f: &FlowView, want_class: Option<&str>, query: &str) -> boo
         hay.push_str(s);
         hay.push(' ');
     }
+    if let Some(s) = &f.tls_version {
+        hay.push_str(s);
+        hay.push(' ');
+    }
+    if let Some(s) = &f.tls_cipher {
+        hay.push_str(s);
+        hay.push(' ');
+    }
+    if let Some(s) = &f.service_owner {
+        hay.push_str(s);
+        hay.push(' ');
+    }
+    if let Some(s) = &f.service_role {
+        hay.push_str(s);
+        hay.push(' ');
+    }
+    if !f.rhythm.is_empty() {
+        hay.push_str(&f.rhythm);
+        hay.push(' ');
+    }
+    hay.push(':');
+    hay.push_str(&f.peer_port.to_string());
     hay.to_ascii_lowercase().contains(query)
+}
+
+fn flow_has_problem(f: &FlowView) -> bool {
+    let legacy_tls = f
+        .tls_version
+        .as_deref()
+        .map(|v| v.contains("1.0") || v.contains("1.1") || v.starts_with("SSL"))
+        .unwrap_or(false);
+    f.retransmits > 0 || (f.tcp_flags & 0x04) != 0 || f.zero_window > 0 || f.scan_like || legacy_tls
+}
+
+fn flow_matches_filters(
+    f: &FlowView,
+    want_class: Option<&str>,
+    want_proto: Option<&str>,
+    tls_only: bool,
+    problems_only: bool,
+    query: &str,
+) -> bool {
+    if !flow_matches_base(f, want_class, query) {
+        return false;
+    }
+    if let Some(p) = want_proto {
+        if p.eq_ignore_ascii_case("IPv6") {
+            if !f.proto.to_ascii_lowercase().contains("v6") {
+                return false;
+            }
+        } else if !f.proto.eq_ignore_ascii_case(p) {
+            return false;
+        }
+    }
+    if tls_only && f.tls_version.is_none() && f.sni_host.is_none() {
+        return false;
+    }
+    if problems_only && !flow_has_problem(f) {
+        return false;
+    }
+    true
 }
 
 fn sort_flows(flows: &mut [&FlowView], snap: &Snapshot, state: &UiState) {
@@ -1047,7 +1154,32 @@ fn draw_inspector(
         facts.push(("DNS", s.clone()));
     }
     if let Some(s) = &f.tls_version {
-        facts.push(("TLS", s.clone()));
+        let tls_val = match &f.tls_cipher {
+            Some(c) => format!("{s} · {c}"),
+            None => s.clone(),
+        };
+        facts.push(("TLS", tls_val));
+    }
+    if f.rtt_ms.is_some() || f.retransmits > 0 || f.zero_window > 0 {
+        facts.push((
+            "Transport",
+            format!(
+                "RTT {} · retx {} · 0-win {}",
+                w::format_ms(f.rtt_ms),
+                f.retransmits,
+                f.zero_window
+            ),
+        ));
+    }
+    if let Some(owner) = &f.service_owner {
+        let svc = match &f.service_role {
+            Some(role) => format!("{owner} ({role})"),
+            None => owner.clone(),
+        };
+        facts.push(("Service", svc));
+    }
+    if !f.rhythm.is_empty() {
+        facts.push(("Rhythm", f.rhythm.clone()));
     }
     if f.tcp_flags != 0 {
         facts.push(("TCP flags", tcp_flags_label(f.tcp_flags)));
@@ -1064,7 +1196,7 @@ fn draw_inspector(
             Stroke::new(1.0, theme::alpha(theme::border(), 150)),
         );
         y += 9.0;
-        for (label, val) in facts.iter().take(6) {
+        for (label, val) in facts.iter().take(8) {
             if y + 17.0 > max_y {
                 break;
             }
@@ -1075,7 +1207,7 @@ fn draw_inspector(
                 theme::sans(10.5),
                 theme::faint(),
             );
-            let val_font = if matches!(*label, "SNI" | "HTTP Host" | "DNS" | "TLS" | "TCP flags") {
+            let val_font = if matches!(*label, "SNI" | "HTTP Host" | "DNS" | "TLS" | "Transport" | "TCP flags") {
                 theme::data(10.5)
             } else {
                 theme::sans(11.0)
@@ -1367,5 +1499,31 @@ mod tests {
         let all: Vec<&FlowView> = snap.flows.iter().collect();
         let (down, up) = direction_byte_split(&all, &snap, true);
         assert!(down > 0 && up > 0);
+    }
+
+    #[test]
+    fn traffic_filters_cover_protocol_tls_problems_and_port_query() {
+        let healthy = FlowView {
+            proto: "TCP".to_owned(),
+            peer_port: 443,
+            tls_version: Some("TLS 1.3".to_owned()),
+            tls_cipher: Some("TLS_AES_256_GCM_SHA384".to_owned()),
+            service_owner: Some("Cloudflare".to_owned()),
+            ..FlowView::default()
+        };
+        let troubled = FlowView {
+            proto: "TCP".to_owned(),
+            peer_port: 23,
+            retransmits: 4,
+            tcp_flags: 0x04,
+            ..FlowView::default()
+        };
+        assert!(!flow_has_problem(&healthy));
+        assert!(flow_has_problem(&troubled));
+        assert!(flow_matches_filters(&healthy, None, Some("TCP"), true, false, ":443"));
+        assert!(flow_matches_filters(&healthy, None, Some("TCP"), true, false, "aes_256"));
+        assert!(!flow_matches_filters(&healthy, None, Some("UDP"), false, false, ""));
+        assert!(flow_matches_filters(&troubled, None, Some("TCP"), false, true, ""));
+        assert!(!flow_matches_filters(&healthy, None, None, false, true, ""));
     }
 }

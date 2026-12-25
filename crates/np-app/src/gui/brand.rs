@@ -181,9 +181,17 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
     let mut shapes = Vec::with_capacity(28);
 
     // Ears sit behind the head; inner recess matches BG so they read at 16-256px.
+    let light_outline = if theme::is_light() {
+        Stroke::new((0.85 * s).max(0.75), theme::alpha(ink, 170))
+    } else {
+        Stroke::NONE
+    };
     for (idx, x) in [7.5_f32, 24.5].iter().enumerate() {
         let dy = if idx == 1 { -twitch } else { 0.0 };
         shapes.push(Shape::circle_filled(p(c, s, *x, 8.2 + dy), 4.35 * s, bone));
+        if theme::is_light() {
+            shapes.push(Shape::circle_stroke(p(c, s, *x, 8.2 + dy), 4.25 * s, light_outline));
+        }
         shapes.push(Shape::circle_filled(p(c, s, *x, 8.2 + dy), 2.85 * s, ink));
         if detailed {
             let (a0, a1) = if idx == 0 { (210.0, 290.0) } else { (250.0, 330.0) };
@@ -220,15 +228,15 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
     sample_cubic(&mut head, c, s, (6.5, 23.5), (4.65, 21.7), (3.95, 19.0), (4.4, 16.3), 6);
     head.push(p(c, s, 5.1, 12.5));
     sample_cubic(&mut head, c, s, (5.1, 12.5), (6.4, 7.7), (10.6, 5.2), (16.0, 5.2), 7);
-    shapes.push(Shape::convex_polygon(head, bone, Stroke::NONE));
+    shapes.push(Shape::convex_polygon(head, bone, light_outline));
 
     if detailed {
         // Subtle lower-cheek contour band for sculpted depth.
         let mut jaw = Vec::with_capacity(14);
-        sample_cubic(&mut jaw, c, s, (6.9, 22.8), (8.8, 25.1), (12.2, 26.4), (16.0, 26.4), 5);
-        sample_cubic(&mut jaw, c, s, (16.0, 26.4), (19.8, 26.4), (23.2, 25.1), (25.1, 22.8), 5);
-        sample_cubic(&mut jaw, c, s, (25.1, 22.8), (22.6, 24.1), (19.4, 24.6), (16.0, 24.6), 4);
-        sample_cubic(&mut jaw, c, s, (16.0, 24.6), (12.6, 24.6), (9.4, 24.1), (6.9, 22.8), 4);
+        sample_cubic(&mut jaw, c, s, (6.0, 21.8), (8.2, 24.8), (12.0, 26.6), (16.0, 26.6), 5);
+        sample_cubic(&mut jaw, c, s, (16.0, 26.6), (20.0, 26.6), (23.8, 24.8), (26.0, 21.8), 5);
+        sample_cubic(&mut jaw, c, s, (26.0, 21.8), (23.2, 23.6), (19.8, 24.3), (16.0, 24.3), 4);
+        sample_cubic(&mut jaw, c, s, (16.0, 24.3), (12.2, 24.3), (8.8, 23.6), (6.0, 21.8), 4);
         shapes.push(Shape::convex_polygon(jaw, bone_soft, Stroke::NONE));
         // Subtle upper crown highlight + muzzle cushion matching SVG masters.
         let mut crown = Vec::with_capacity(12);
@@ -276,7 +284,7 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
             shapes.push(Shape::circle_filled(
                 p(c, s, ex + glance - 0.5, 14.45),
                 0.42 * s,
-                bone_hi,
+                bone,
             ));
         }
     }
@@ -286,7 +294,7 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
         let mut mpts = Vec::with_capacity(16);
         for k in 0..16 {
             let a = (k as f32 / 16.0) * std::f32::consts::TAU;
-            mpts.push(p(c, s, 16.0 + 4.9 * a.cos(), 21.5 + 2.9 * a.sin()));
+            mpts.push(p(c, s, 16.0 + 5.1 * a.cos(), 21.5 + 3.1 * a.sin()));
         }
         shapes.push(Shape::convex_polygon(mpts, muzzle, Stroke::NONE));
     }

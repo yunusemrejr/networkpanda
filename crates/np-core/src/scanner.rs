@@ -172,6 +172,7 @@ pub struct MdnsRecord {
 // ---------------------------------------------------------------------------
 
 const AF_INET: c_ushort = 2;
+const AF_INET6: c_ushort = 10;
 const IFF_UP: c_uint = 0x1;
 const IFF_LOOPBACK: c_uint = 0x8;
 const NI_NAMEREQD: c_int = 0x4;
@@ -195,6 +196,16 @@ struct SockAddrIn {
     sin_port: u16,
     sin_addr: InAddr,
     sin_zero: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SockAddrIn6 {
+    sin6_family: c_ushort,
+    sin6_port: u16,
+    sin6_flowinfo: u32,
+    sin6_addr: [u8; 16],
+    sin6_scope_id: u32,
 }
 
 #[repr(C)]
@@ -399,11 +410,38 @@ fn read_sys_u64(name: &str, rel: &str) -> u64 {
 
 /// Read-only interface inventory with kernel counters, MTU, link speed, driver,
 /// IPv6 addresses, and an honest note about switched-LAN visibility.
+fn list_ipv6_by_iface() -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    unsafe {
+        let mut head: *mut IfAddrs = std::ptr::null_mut();
+        if getifaddrs(&mut head) != 0 || head.is_null() {
+            return map;
+        }
+        let mut cur = head;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family == AF_INET6 {
+                let name = CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned();
+                let addr6: SockAddrIn6 = std::ptr::read_unaligned(ifa.ifa_addr as *const SockAddrIn6);
+                let ip6 = std::net::Ipv6Addr::from(addr6.sin6_addr).to_string();
+                let list = map.entry(name).or_default();
+                if !list.contains(&ip6) && list.len() < 8 {
+                    list.push(ip6);
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        freeifaddrs(head);
+    }
+    map
+}
+
 pub fn list_interface_stats() -> Vec<crate::model::InterfaceStat> {
     let basic: HashMap<String, InterfaceInfo> = list_interfaces()
         .into_iter()
         .map(|i| (i.name.clone(), i))
         .collect();
+    let ipv6_map = list_ipv6_by_iface();
     let Ok(entries) = fs::read_dir("/sys/class/net") else {
         return Vec::new();
     };
@@ -459,7 +497,7 @@ pub fn list_interface_stats() -> Vec<crate::model::InterfaceStat> {
             is_wireless,
             mac,
             ipv4,
-            ipv6: Vec::new(),
+            ipv6: ipv6_map.get(&name).cloned().unwrap_or_default(),
             mtu,
             speed_mbps,
             link_type,
@@ -473,6 +511,11 @@ pub fn list_interface_stats() -> Vec<crate::model::InterfaceStat> {
             rx_errors: read_sys_u64(&name, "statistics/rx_errors"),
             tx_errors: read_sys_u64(&name, "statistics/tx_errors"),
             visibility_note,
+            rx_mbps: 0.0,
+            tx_mbps: 0.0,
+            drops_delta: 0,
+            errors_delta: 0,
+            history: Vec::new(),
         });
     }
     out.sort_by(|a, b| b.is_up.cmp(&a.is_up).then_with(|| a.name.cmp(&b.name)));
@@ -513,6 +556,107 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
         }
     }
     best.map(|(_, gw)| gw)
+}
+
+/// Read IPv4 DNS nameservers configured in `/etc/resolv.conf` (local-only, capped at 4).
+pub fn system_dns_resolvers() -> Vec<Ipv4Addr> {
+    let Ok(text) = fs::read_to_string("/etc/resolv.conf") else {
+        return Vec::new();
+    };
+    parse_resolv_conf_nameservers(&text)
+}
+
+pub fn parse_resolv_conf_nameservers(text: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(ip_str) = parts.next() {
+                if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                    if !ip.is_unspecified() && !out.contains(&ip) && out.len() < 4 {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn probe_tcp_rtt_ms(ip: Ipv4Addr, ports: &[u16], timeout: Duration) -> Option<f32> {
+    for &port in ports {
+        let addr = SocketAddr::V4(SocketAddrV4::new(ip, port));
+        let t0 = Instant::now();
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) {
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return Some(ms.clamp(0.05, 10_000.0));
+        }
+    }
+    None
+}
+
+fn probe_udp_dns_rtt_ms(resolver: Ipv4Addr, timeout: Duration) -> Option<f32> {
+    // Minimal DNS query (TXID=0x4E50, RD=1, QNAME="localhost.", QTYPE=A, QCLASS=IN).
+    // Queries only the local/configured resolver with no external domain lookup.
+    const QUERY: &[u8] = &[
+        0x4e, 0x50, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        9, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', 0,
+        0x00, 0x01, 0x00, 0x01,
+    ];
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.set_read_timeout(Some(timeout)).ok()?;
+    sock.set_write_timeout(Some(timeout)).ok()?;
+    let target = SocketAddr::V4(SocketAddrV4::new(resolver, 53));
+    let t0 = Instant::now();
+    sock.send_to(QUERY, target).ok()?;
+    let mut buf = [0u8; 512];
+    let (n, _) = sock.recv_from(&mut buf).ok()?;
+    if n >= 12 && buf[0] == 0x4e && buf[1] == 0x50 && (buf[2] & 0x80) != 0 {
+        Some((t0.elapsed().as_secs_f32() * 1000.0).clamp(0.05, 10_000.0))
+    } else {
+        None
+    }
+}
+
+/// Local-only reachability and RTT probe against the default gateway and
+/// system-configured `/etc/resolv.conf` nameservers.
+pub fn probe_local_health(
+    gateway: Option<Ipv4Addr>,
+    resolvers: &[Ipv4Addr],
+    timeout: Duration,
+) -> (Option<f32>, Vec<(Ipv4Addr, Option<f32>)>) {
+    let bounded = timeout.min(Duration::from_millis(500));
+    let gw_rtt = gateway.and_then(|gw| {
+        probe_udp_dns_rtt_ms(gw, bounded)
+            .or_else(|| probe_tcp_rtt_ms(gw, &[53, 80, 443], bounded))
+            .or_else(|| {
+                let t0 = Instant::now();
+                let ok = Command::new("ping")
+                    .args(["-n", "-c", "1", "-W", "1", &gw.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    Some((t0.elapsed().as_secs_f32() * 1000.0).clamp(0.1, 10_000.0))
+                } else {
+                    None
+                }
+            })
+    });
+    let res: Vec<(Ipv4Addr, Option<f32>)> = resolvers
+        .iter()
+        .take(4)
+        .map(|&r| (r, probe_udp_dns_rtt_ms(r, bounded)))
+        .collect();
+    (gw_rtt, res)
 }
 
 // ---------------------------------------------------------------------------

@@ -477,6 +477,102 @@ static void test_dns_udp_tcp(void)
           (unsigned)p.app_kind);
     CHECK(p.dns_qtype == 1, "DNS response qtype=%u",
           (unsigned)p.dns_qtype);
+    CHECK(p.dns_txid == 0x1234, "DNS response txid=0x%04x",
+          (unsigned)p.dns_txid);
+    CHECK(p.dns_rcode == 0, "DNS response rcode=%u",
+          (unsigned)p.dns_rcode);
+    CHECK(strcmp(p.app_data, "example.com") == 0,
+          "DNS response qname='%s'", p.app_data);
+
+    /* DNS NXDOMAIN response (RCODE=3) */
+    {
+        uint8_t nxd[512];
+        uint32_t nlen = build_dns_response(nxd, 0x5678, "missing.example", 1);
+        nxd[3] = (uint8_t)((nxd[3] & 0xf0u) | 3u);
+        build_udp_ipv4(&b, 53, 55556, nxd, nlen);
+        r = np_parse_ethernet(b.d, b.n, 2, &p);
+        CHECK(r == 1 && p.dns_is_response == 1 && p.dns_txid == 0x5678 &&
+              p.dns_rcode == 3 && strcmp(p.app_data, "missing.example") == 0,
+              "DNS NXDOMAIN parsed txid=0x%04x rcode=%u name='%s'",
+              (unsigned)p.dns_txid, (unsigned)p.dns_rcode, p.app_data);
+    }
+
+    /* TLS 1.3 ClientHello (supported_versions 0x002b + GREASE) & ServerHello cipher */
+    {
+        buf_t exts, body, hs, rec;
+        const char *host = "api.tls13.example";
+        size_t slen = strlen(host);
+        b_init(&exts);
+        /* SNI extension (0x0000) */
+        b_be16(&exts, 0x0000);
+        b_be16(&exts, (uint16_t)(slen + 5));
+        b_be16(&exts, (uint16_t)(slen + 3));
+        b_u8(&exts, 0);
+        b_be16(&exts, (uint16_t)slen);
+        b_bytes(&exts, host, slen);
+        /* supported_versions extension (0x002b): GREASE 0x4a4a + TLS 1.3 0x0304 + TLS 1.2 0x0303 */
+        b_be16(&exts, 0x002b);
+        b_be16(&exts, 7);
+        b_u8(&exts, 6);
+        b_be16(&exts, 0x4a4a);
+        b_be16(&exts, 0x0304);
+        b_be16(&exts, 0x0303);
+
+        b_init(&body);
+        b_be16(&body, 0x0303); /* legacy_version TLS 1.2 */
+        for (int i = 0; i < 32; i++) b_u8(&body, (uint8_t)i);
+        b_u8(&body, 0);        /* session id len */
+        b_be16(&body, 2);      /* cipher suites */
+        b_be16(&body, 0x1301);
+        b_u8(&body, 1); b_u8(&body, 0); /* compression */
+        b_be16(&body, (uint16_t)exts.n);
+        b_bytes(&body, exts.d, exts.n);
+
+        b_init(&hs);
+        b_u8(&hs, 0x01);
+        b_be24(&hs, body.n);
+        b_bytes(&hs, body.d, body.n);
+        b_init(&rec);
+        b_u8(&rec, 0x16); b_u8(&rec, 0x03); b_u8(&rec, 0x01);
+        b_be16(&rec, (uint16_t)hs.n);
+        b_bytes(&rec, hs.d, hs.n);
+
+        build_tcp_ipv4(&b, 41234, 443, rec.d, rec.n, NP_TCP_ACK | NP_TCP_PSH);
+        r = np_parse_ethernet(b.d, b.n, 3, &p);
+        CHECK(r == 1 && p.app_kind == NP_APP_TLS_SNI &&
+              strcmp(p.app_data, "api.tls13.example") == 0 &&
+              p.tls_version == 0x0304 && p.tls_handshake_type == 1,
+              "TLS 1.3 ClientHello ver=0x%04x ht=%u sni='%s'",
+              (unsigned)p.tls_version, (unsigned)p.tls_handshake_type, p.app_data);
+
+        /* ServerHello selecting TLS_AES_256_GCM_SHA384 (0x1302) + TLS 1.3 (0x0304) */
+        b_init(&exts);
+        b_be16(&exts, 0x002b);
+        b_be16(&exts, 2);
+        b_be16(&exts, 0x0304);
+        b_init(&body);
+        b_be16(&body, 0x0303);
+        for (int i = 0; i < 32; i++) b_u8(&body, (uint8_t)(i + 1));
+        b_u8(&body, 0);        /* session id len */
+        b_be16(&body, 0x1302); /* selected cipher */
+        b_u8(&body, 0);        /* compression */
+        b_be16(&body, (uint16_t)exts.n);
+        b_bytes(&body, exts.d, exts.n);
+        b_init(&hs);
+        b_u8(&hs, 0x02);
+        b_be24(&hs, body.n);
+        b_bytes(&hs, body.d, body.n);
+        b_init(&rec);
+        b_u8(&rec, 0x16); b_u8(&rec, 0x03); b_u8(&rec, 0x03);
+        b_be16(&rec, (uint16_t)hs.n);
+        b_bytes(&rec, hs.d, hs.n);
+        build_tcp_ipv4(&b, 443, 41234, rec.d, rec.n, NP_TCP_ACK | NP_TCP_PSH);
+        r = np_parse_ethernet(b.d, b.n, 4, &p);
+        CHECK(r == 1 && p.tls_handshake_type == 2 && p.tls_version == 0x0304 &&
+              p.tls_cipher == 0x1302,
+              "TLS 1.3 ServerHello ver=0x%04x cipher=0x%04x ht=%u",
+              (unsigned)p.tls_version, (unsigned)p.tls_cipher, (unsigned)p.tls_handshake_type);
+    }
 
     /* DNS over TCP with 2-byte length prefix. */
     {

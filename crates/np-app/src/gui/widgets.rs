@@ -113,6 +113,22 @@ pub fn utc_datetime(unix: f64) -> String {
     )
 }
 
+/// Format millisecond latency cleanly (`1.8 ms`, `14 ms`, `—`).
+pub fn format_ms(ms: Option<f32>) -> String {
+    match ms {
+        Some(v) if v.is_finite() && v >= 0.0 => {
+            if v >= 100.0 {
+                format!("{v:.0} ms")
+            } else if v >= 10.0 {
+                format!("{v:.1} ms")
+            } else {
+                format!("{v:.2} ms")
+            }
+        }
+        _ => "—".to_owned(),
+    }
+}
+
 /// Compact count: 932, 18.4k, 2.31M.
 pub fn compact_count(n: u64) -> String {
     if n < 1_000 {
@@ -732,6 +748,145 @@ pub fn clipped_text(
         painter.text(pos, Align2::LEFT_TOP, fitted, font, color);
     }
     w
+}
+
+/// Subtle etched clear-filters button (draw only when at least one filter is active).
+pub fn clear_filters_button(ui: &mut Ui, painter: &Painter, rect: Rect, id_salt: &str) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click());
+    let hov = resp.hovered();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(2),
+        if hov { theme::alpha(theme::warn(), 30) } else { theme::panel() },
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, if hov { theme::warn() } else { theme::border() }),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Clear filters",
+        theme::sans_md(11.0),
+        if hov { theme::warn() } else { theme::dim() },
+    );
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Flat architectural toggle tab (zero decorative pills or dots).
+pub fn filter_tab(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    label: &str,
+    active: bool,
+    accent: Color32,
+    id_salt: &str,
+) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click());
+    let hov = resp.hovered();
+    let fill = if active {
+        theme::alpha(accent, if theme::is_light() { 26 } else { 24 })
+    } else if hov {
+        theme::raised()
+    } else {
+        theme::panel()
+    };
+    let stroke = if active || hov {
+        theme::alpha(accent, 185)
+    } else {
+        theme::border()
+    };
+    painter.rect_filled(rect, CornerRadius::same(2), fill);
+    painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, stroke), StrokeKind::Inside);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        fit_text(painter, label, &theme::sans_md(11.0), (rect.width() - 8.0).max(8.0)),
+        if active { theme::sans_sb(11.0) } else { theme::sans_md(11.0) },
+        if active {
+            accent
+        } else if hov {
+            theme::text()
+        } else {
+            theme::dim()
+        },
+    );
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Flat architectural preset/navigation tab with active bottom accent bar (zero pills/dots).
+pub fn tab_item(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    accent: Color32,
+    tooltip: Option<&str>,
+) -> Response {
+    let font = if active { theme::sans_sb(11.5) } else { theme::sans_md(11.5) };
+    let tw = measure(ui.painter(), label, &font);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new((tw + 20.0).max(52.0), 26.0), Sense::click());
+    let hov = resp.hovered();
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, CornerRadius::same(2), theme::alpha(accent, if theme::is_light() { 20 } else { 18 }));
+        painter.line_segment(
+            [Pos2::new(rect.left() + 1.0, rect.bottom() - 1.0), Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0)],
+            Stroke::new(2.0, accent),
+        );
+    } else if hov {
+        painter.rect_filled(rect, CornerRadius::same(2), theme::raised());
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        if active {
+            accent
+        } else if hov {
+            theme::text()
+        } else {
+            theme::dim()
+        },
+    );
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if let Some(tip) = tooltip {
+        resp.on_hover_text(tip)
+    } else {
+        resp
+    }
+}
+
+/// Centered honest empty-state notice inside a card or view.
+pub fn empty_state(painter: &Painter, rect: Rect, title: &str, detail: &str) {
+    let cy = rect.center().y;
+    painter.text(
+        Pos2::new(rect.center().x, cy - 8.0),
+        Align2::CENTER_CENTER,
+        fit_text(painter, title, &theme::sans_sb(12.5), (rect.width() - 24.0).max(40.0)),
+        theme::sans_sb(12.5),
+        theme::dim(),
+    );
+    if !detail.is_empty() {
+        painter.text(
+            Pos2::new(rect.center().x, cy + 10.0),
+            Align2::CENTER_CENTER,
+            fit_text(painter, detail, &theme::sans(11.0), (rect.width() - 24.0).max(40.0)),
+            theme::sans(11.0),
+            theme::faint(),
+        );
+    }
 }
 
 /// `Arc<Galley>` helper re-exported for views building wrapped layouts.

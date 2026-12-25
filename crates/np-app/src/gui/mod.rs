@@ -4,6 +4,7 @@
 
 pub mod brand;
 pub mod charts;
+pub mod dashboards_model;
 pub mod palette;
 pub mod theme;
 pub mod views;
@@ -164,8 +165,52 @@ impl DeviceSort {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TimeWindow {
+    OneMin,
+    #[default]
+    FiveMin,
+    TenMin,
+    All,
+}
+
+impl TimeWindow {
+    pub const ALL: &'static [TimeWindow] = &[
+        TimeWindow::OneMin,
+        TimeWindow::FiveMin,
+        TimeWindow::TenMin,
+        TimeWindow::All,
+    ];
+
+    pub fn secs(self) -> u16 {
+        match self {
+            TimeWindow::OneMin => 60,
+            TimeWindow::FiveMin => 300,
+            TimeWindow::TenMin => 600,
+            TimeWindow::All => 0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeWindow::OneMin => "1m",
+            TimeWindow::FiveMin => "5m",
+            TimeWindow::TenMin => "10m",
+            TimeWindow::All => "All",
+        }
+    }
+
+    pub fn from_secs(secs: u16) -> Self {
+        match secs {
+            60 => TimeWindow::OneMin,
+            600 => TimeWindow::TenMin,
+            0 => TimeWindow::All,
+            _ => TimeWindow::FiveMin,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum View {
     #[default]
     Overview,
@@ -175,6 +220,7 @@ pub enum View {
     Network,
     Timeline,
     Patterns,
+    Dashboards,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -196,6 +242,7 @@ impl View {
             4 => View::Network,
             5 => View::Timeline,
             6 => View::Patterns,
+            7 => View::Dashboards,
             _ => View::Overview,
         }
     }
@@ -208,6 +255,7 @@ impl View {
             View::Network => 4,
             View::Timeline => 5,
             View::Patterns => 6,
+            View::Dashboards => 7,
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -219,6 +267,7 @@ impl View {
             "network" | "4" => Some(View::Network),
             "timeline" | "5" => Some(View::Timeline),
             "patterns" | "6" => Some(View::Patterns),
+            "dashboards" | "dashboard" | "7" => Some(View::Dashboards),
             _ => None,
         }
     }
@@ -231,18 +280,27 @@ impl View {
             View::Network => "Network",
             View::Timeline => "Timeline",
             View::Patterns => "Patterns",
+            View::Dashboards => "Dashboards",
         }
     }
 }
 
 pub struct UiState {
     pub view: View,
+    pub time_window: TimeWindow,
     pub selected_device: Option<Ipv4Addr>,
+    pub overview_search: String,
+    pub focus_overview_search: bool,
     pub device_search: String,
     pub device_filter: Option<RiskLevel>,
+    pub device_type_filter: Option<String>,
+    pub device_online_only: bool,
     pub device_sort: DeviceSort,
     pub traffic_search: String,
     pub traffic_class: Option<String>,
+    pub traffic_proto: Option<String>,
+    pub traffic_tls_only: bool,
+    pub traffic_problems_only: bool,
     pub traffic_sort: TrafficSort,
     pub traffic_sort_desc: bool,
     pub traffic_scope: TrafficScope,
@@ -251,21 +309,38 @@ pub struct UiState {
     pub focus_traffic_search: bool,
     pub error_dismissed: bool,
     pub notice_dismissed: bool,
+    pub fallback_dismissed: bool,
     pub startup_notice: Option<String>,
     pub selected_finding: Option<String>,
     pub selected_pattern: Option<String>,
     pub pattern_search: String,
     pub pattern_rhythm: Option<String>,
+    pub pattern_owner_filter: Option<String>,
     pub focus_pattern_search: bool,
     pub overview_chart: OverviewChartMode,
     pub selected_event: Option<String>,
     pub timeline_lens: TimelineLens,
     pub timeline_device: Option<Ipv4Addr>,
+    pub timeline_search: String,
+    pub focus_timeline_search: bool,
     pub threat_search: String,
     pub threat_severity: Option<Severity>,
+    pub threat_category: Option<String>,
     pub show_muted_findings: bool,
     pub show_resolved_findings: bool,
     pub focus_threat_search: bool,
+    pub network_search: String,
+    pub focus_network_search: bool,
+    pub network_zoom: f32,
+    pub network_pan: Vec2,
+    pub network_show_lan_edges: bool,
+    pub active_dashboard: String,
+    pub dashboard_edit_mode: bool,
+    pub dashboard_device_filter: Option<Ipv4Addr>,
+    pub dashboard_search: String,
+    pub focus_dashboard_search: bool,
+    pub dashboard_add_picker_open: bool,
+    pub dashboard_rename_buf: Option<(String, String)>,
     pub profile: Profile,
     pub rename_device: Option<(Ipv4Addr, String)>,
     pub rename_focus: bool,
@@ -282,12 +357,20 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             view: View::default(),
+            time_window: TimeWindow::default(),
             selected_device: None,
+            overview_search: String::new(),
+            focus_overview_search: false,
             device_search: String::new(),
             device_filter: None,
+            device_type_filter: None,
+            device_online_only: false,
             device_sort: DeviceSort::default(),
             traffic_search: String::new(),
             traffic_class: None,
+            traffic_proto: None,
+            traffic_tls_only: false,
+            traffic_problems_only: false,
             traffic_sort: TrafficSort::Rate,
             traffic_sort_desc: true,
             traffic_scope: TrafficScope::All,
@@ -296,21 +379,38 @@ impl Default for UiState {
             focus_traffic_search: false,
             error_dismissed: false,
             notice_dismissed: false,
+            fallback_dismissed: false,
             startup_notice: None,
             selected_finding: None,
             selected_pattern: None,
             pattern_search: String::new(),
             pattern_rhythm: None,
+            pattern_owner_filter: None,
             focus_pattern_search: false,
             overview_chart: OverviewChartMode::Throughput,
             selected_event: None,
             timeline_lens: TimelineLens::All,
             timeline_device: None,
+            timeline_search: String::new(),
+            focus_timeline_search: false,
             threat_search: String::new(),
             threat_severity: None,
+            threat_category: None,
             show_muted_findings: false,
             show_resolved_findings: false,
             focus_threat_search: false,
+            network_search: String::new(),
+            focus_network_search: false,
+            network_zoom: 1.0,
+            network_pan: Vec2::ZERO,
+            network_show_lan_edges: true,
+            active_dashboard: "noc-command".to_owned(),
+            dashboard_edit_mode: false,
+            dashboard_device_filter: None,
+            dashboard_search: String::new(),
+            focus_dashboard_search: false,
+            dashboard_add_picker_open: false,
+            dashboard_rename_buf: None,
             profile: Profile::default(),
             rename_device: None,
             rename_focus: false,
@@ -395,26 +495,78 @@ impl UiState {
         self.rename_focus = true;
     }
 
+    pub fn set_time_window(&mut self, window: TimeWindow) {
+        self.time_window = window;
+        self.profile.set_time_window_secs(window.secs());
+    }
+
+    pub fn open_dashboard(&mut self, id: String) {
+        self.active_dashboard = id.clone();
+        self.profile.set_active_dashboard(Some(id));
+        self.view = View::Dashboards;
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        !self.overview_search.is_empty()
+            || !self.device_search.is_empty()
+            || self.device_filter.is_some()
+            || self.device_type_filter.is_some()
+            || self.device_online_only
+            || !self.traffic_search.is_empty()
+            || self.traffic_class.is_some()
+            || self.traffic_proto.is_some()
+            || self.traffic_tls_only
+            || self.traffic_problems_only
+            || self.traffic_scope != TrafficScope::All
+            || !self.threat_search.is_empty()
+            || self.threat_severity.is_some()
+            || self.threat_category.is_some()
+            || self.show_muted_findings
+            || self.show_resolved_findings
+            || !self.network_search.is_empty()
+            || !self.timeline_search.is_empty()
+            || self.timeline_lens != TimelineLens::All
+            || self.timeline_device.is_some()
+            || !self.pattern_search.is_empty()
+            || self.pattern_rhythm.is_some()
+            || self.pattern_owner_filter.is_some()
+            || !self.dashboard_search.is_empty()
+            || self.dashboard_device_filter.is_some()
+    }
+
     pub fn clear_filters(&mut self) {
+        self.overview_search.clear();
         self.device_search.clear();
-        self.traffic_search.clear();
-        self.threat_search.clear();
-        self.pattern_search.clear();
-        self.pattern_rhythm = None;
         self.device_filter = None;
+        self.device_type_filter = None;
+        self.device_online_only = false;
+        self.traffic_search.clear();
         self.traffic_class = None;
+        self.traffic_proto = None;
+        self.traffic_tls_only = false;
+        self.traffic_problems_only = false;
         self.traffic_scope = TrafficScope::All;
-        self.timeline_lens = TimelineLens::All;
-        self.timeline_device = None;
+        self.threat_search.clear();
         self.threat_severity = None;
+        self.threat_category = None;
         self.show_muted_findings = false;
         self.show_resolved_findings = false;
+        self.network_search.clear();
+        self.timeline_search.clear();
+        self.timeline_lens = TimelineLens::All;
+        self.timeline_device = None;
+        self.pattern_search.clear();
+        self.pattern_rhythm = None;
+        self.pattern_owner_filter = None;
+        self.dashboard_search.clear();
+        self.dashboard_device_filter = None;
     }
 
     pub fn open_pattern(&mut self, id: String) {
         self.selected_pattern = Some(id);
         self.pattern_search.clear();
         self.pattern_rhythm = None;
+        self.pattern_owner_filter = None;
         self.view = View::Patterns;
     }
 }
@@ -455,8 +607,15 @@ impl App {
             .as_deref()
             .unwrap_or_else(|| profile.theme_name());
         theme::set_mode(theme::ThemeMode::from_name(active_theme));
+        let saved_win = TimeWindow::from_secs(profile.time_window_secs());
+        let saved_dash = profile
+            .active_dashboard_id()
+            .unwrap_or("noc-command")
+            .to_owned();
         let mut state = UiState {
             view: View::from_index(options.start_view.unwrap_or(0)),
+            time_window: saved_win,
+            active_dashboard: saved_dash,
             startup_notice: options.startup_notice.clone(),
             profile,
             ..Default::default()
@@ -659,22 +818,13 @@ impl App {
         let typing = ctx.memory(|m| m.focused().is_some());
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if esc {
-            let has_filters = !self.state.device_search.is_empty()
-                || !self.state.traffic_search.is_empty()
-                || !self.state.threat_search.is_empty()
-                || !self.state.pattern_search.is_empty()
-                || self.state.pattern_rhythm.is_some()
-                || self.state.device_filter.is_some()
-                || self.state.traffic_class.is_some()
-                || self.state.traffic_scope != TrafficScope::All
-                || self.state.threat_severity.is_some()
-                || self.state.show_muted_findings
-                || self.state.show_resolved_findings
-                || self.state.timeline_lens != TimelineLens::All
-                || self.state.timeline_device.is_some();
-            if self.state.selected_flow.is_some() {
+            if self.state.dashboard_add_picker_open {
+                self.state.dashboard_add_picker_open = false;
+            } else if self.state.dashboard_rename_buf.is_some() {
+                self.state.dashboard_rename_buf = None;
+            } else if self.state.selected_flow.is_some() {
                 self.state.selected_flow = None;
-            } else if has_filters {
+            } else if self.state.has_active_filters() {
                 self.state.clear_filters();
             } else {
                 self.state.selected_device = None;
@@ -700,12 +850,16 @@ impl App {
                 i.key_pressed(Key::Num5),
                 i.key_pressed(Key::Num6),
                 i.key_pressed(Key::Num7),
+                i.key_pressed(Key::Num8),
             ]
         });
         for (idx, pressed) in keys.iter().enumerate() {
             if *pressed {
                 self.state.view = View::from_index(idx);
             }
+        }
+        if ctx.input(|i| !i.modifiers.any() && i.key_pressed(Key::D)) {
+            self.state.view = View::Dashboards;
         }
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.state.paused = !self.state.paused;
@@ -730,14 +884,14 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(Key::Slash)) {
             match self.state.view {
-                View::Traffic => self.state.focus_traffic_search = true,
+                View::Overview => self.state.focus_overview_search = true,
                 View::Devices => self.state.focus_device_search = true,
+                View::Traffic => self.state.focus_traffic_search = true,
                 View::Threats => self.state.focus_threat_search = true,
+                View::Network => self.state.focus_network_search = true,
+                View::Timeline => self.state.focus_timeline_search = true,
                 View::Patterns => self.state.focus_pattern_search = true,
-                _ => {
-                    self.state.view = View::Devices;
-                    self.state.focus_device_search = true;
-                }
+                View::Dashboards => self.state.focus_dashboard_search = true,
             }
         }
     }
@@ -754,6 +908,18 @@ impl App {
                 self.state.open_finding(id, muted);
             }
             OpenPattern(id) => self.state.open_pattern(id),
+            OpenDashboard(id) => self.state.open_dashboard(id),
+            SetTimeWindow(win) => {
+                self.state.set_time_window(win);
+                self.state.toast(format!("Time window · {}", win.label()));
+            }
+            OpenEvent(id) => {
+                self.state.timeline_search.clear();
+                self.state.timeline_lens = TimelineLens::All;
+                self.state.timeline_device = None;
+                self.state.selected_event = Some(id);
+                self.state.view = View::Timeline;
+            }
             CycleTheme => {
                 let next = self.state.profile.toggle_theme();
                 let mode = theme::ThemeMode::from_name(next);
@@ -928,6 +1094,15 @@ impl App {
                 draw_notice_banner(ui, banner, &notice, state);
                 y += 34.0;
             }
+        } else if let Some(reason) = snap.autonomous.capture_fallback_reason.clone() {
+            if !state.fallback_dismissed {
+                let banner = Rect::from_min_size(
+                    Pos2::new(main_left, y),
+                    Vec2::new(full.right() - main_left, 34.0),
+                );
+                shell::draw_fallback_banner(ui, banner, &reason, state);
+                y += 34.0;
+            }
         }
 
         let content_rect = Rect::from_min_max(Pos2::new(main_left, y), full.max);
@@ -992,11 +1167,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.set_zoom_factor(self.state.profile.ui_zoom_factor());
-        // Fetch throttled to ~20 Hz max; repaints run at 4 Hz unpaused so the
-        // fetch cadence follows the repaint loop; animations run at frame rate
-        // from cached snapshot.
-        // While paused the snapshot is frozen for inspection.
-        if !self.state.paused && self.last_fetch.elapsed() >= Duration::from_millis(45) {
+        // Snapshot fetch throttled to ~4.5 Hz unpaused (0 Hz paused) so cloning
+        // 10-minute rolling telemetry histories stays lightweight while UI
+        // animations and hover interactions remain responsive.
+        if !self.state.paused && self.last_fetch.elapsed() >= Duration::from_millis(220) {
             let snap = self.backend.snapshot();
             let infers = snap.ml.flow_infers;
             let now = Instant::now();
@@ -1099,6 +1273,7 @@ fn draw_view(
         View::Network => views::network::show(ui, rect, snap, state, backend, ml_rate, time),
         View::Timeline => views::timeline::show(ui, rect, snap, state, time),
         View::Patterns => views::patterns::show(ui, rect, snap, state, time),
+        View::Dashboards => views::dashboards::show(ui, rect, snap, state, time),
     }
 }
 
@@ -1441,6 +1616,27 @@ mod auto_scan_tests {
         assert!(!s2.show_resolved_findings);
         assert!(s2.threat_search.is_empty());
         assert_eq!(s2.view, View::Threats);
+    }
+
+    #[test]
+    fn open_event_clears_timeline_filters_and_selects_event() {
+        let backend = crate::preview::PreviewBackend::new();
+        let mut app = App::new(
+            Box::new(backend),
+            GuiOptions::default(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        app.state.timeline_search = "stale".to_owned();
+        app.state.timeline_lens = TimelineLens::Threats;
+        app.state.timeline_device = Some(std::net::Ipv4Addr::new(192, 168, 140, 201));
+        let ctx = egui::Context::default();
+        app.execute_action(palette::PaletteAction::OpenEvent("ev-42".to_owned()), &ctx);
+        assert_eq!(app.state.view, View::Timeline);
+        assert_eq!(app.state.selected_event.as_deref(), Some("ev-42"));
+        assert!(app.state.timeline_search.is_empty());
+        assert_eq!(app.state.timeline_lens, TimelineLens::All);
+        assert!(app.state.timeline_device.is_none());
     }
 }
 

@@ -325,8 +325,14 @@ fn render_throughput_svg(snap: &Snapshot) -> String {
     } else {
         120
     };
-    let span_s = if hist.len() == 120 && (115..=125).contains(&raw_span) {
+    let span_s = if hist.len() == 600 && (595..=605).contains(&raw_span) {
+        600
+    } else if hist.len() == 300 && (295..=305).contains(&raw_span) {
+        300
+    } else if hist.len() == 120 && (115..=125).contains(&raw_span) {
         120
+    } else if hist.len() == 60 && (57..=63).contains(&raw_span) {
+        60
     } else {
         raw_span.max(1)
     };
@@ -952,17 +958,21 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
         out.push_str("</tbody></table>");
     }
     if !snap.interfaces.is_empty() {
-        out.push_str("<h2>Host interfaces</h2><table><thead><tr><th>Interface</th><th>State</th><th>Speed</th><th>Driver</th><th class=\"num\">Drops</th><th class=\"num\">Errors</th><th>Visibility</th></tr></thead><tbody>");
+        out.push_str("<h2>Host interfaces</h2><table><thead><tr><th>Interface</th><th>State</th><th>Speed</th><th>Rate (Mbps)</th><th>Driver</th><th class=\"num\">Drops (Δ)</th><th class=\"num\">Errors (Δ)</th><th>Visibility</th></tr></thead><tbody>");
         for iface in &snap.interfaces {
             let spd = iface.speed_mbps.map(|s| format!("{s} Mbps")).unwrap_or_else(|| "—".to_owned());
             out.push_str(&format!(
-                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"faint\">{}</td></tr>",
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td class=\"mono\">↓{} ↑{}</td><td>{}</td><td class=\"num\">{} (+{})</td><td class=\"num\">{} (+{})</td><td class=\"faint\">{}</td></tr>",
                 escape_html(&iface.name),
                 escape_html(&iface.operstate),
                 escape_html(&spd),
+                mbps(iface.rx_mbps),
+                mbps(iface.tx_mbps),
                 escape_html(iface.driver.as_deref().unwrap_or("—")),
                 iface.rx_dropped + iface.tx_dropped,
+                iface.drops_delta,
                 iface.rx_errors + iface.tx_errors,
+                iface.errors_delta,
                 escape_html(&iface.visibility_note)
             ));
         }
@@ -1051,12 +1061,284 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--border);color
         out.push_str("</tbody></table>");
     }
 
+    // L2-L7 Transport, DNS, TLS, LAN Matrix, IPv6, Probes & Interfaces telemetry
+    out.push_str(&render_deep_telemetry_html(snap));
+
     out.push_str(&format!(
-        "<footer>Generated locally by networkpanda {} · mode {} · {} packets / {} analysed. No data left this machine. Custom names and mutes are stored locally.</footer></div></body></html>",
+        "<footer>Generated locally by networkpanda {} · mode {} ({}) · {} packets / {} analysed. No data left this machine. Custom names and mutes are stored locally.</footer></div></body></html>",
         escape_html(&snap.version),
         escape_html(&snap.capture.mode),
+        escape_html(&snap.autonomous.capture_backend),
         snap.capture.packets,
         human_bytes(snap.capture.bytes)
+    ));
+    out
+}
+
+fn fmt_opt_ms(v: Option<f32>) -> String {
+    match v {
+        Some(ms) if ms.is_finite() && ms >= 0.0 => {
+            if ms >= 100.0 { format!("{ms:.0} ms") }
+            else if ms >= 10.0 { format!("{ms:.1} ms") }
+            else { format!("{ms:.2} ms") }
+        }
+        _ => "—".to_owned(),
+    }
+}
+
+fn render_tcp_rtt_svg(snap: &Snapshot) -> String {
+    let hist = &snap.transport.history;
+    if hist.len() < 2 {
+        return String::new();
+    }
+    let w = 680.0_f32;
+    let h = 150.0_f32;
+    let pad_l = 46.0_f32;
+    let pad_r = 16.0_f32;
+    let pad_t = 18.0_f32;
+    let pad_b = 24.0_f32;
+    let plot_w = w - pad_l - pad_r;
+    let plot_h = h - pad_t - pad_b;
+    let max_ms = hist
+        .iter()
+        .map(|s| s.rtt_p95_ms.max(s.rtt_p50_ms))
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .fold(1.0_f32, f32::max);
+    let ymax = nice_ceil(max_ms * 1.1);
+    let n = hist.len().max(2);
+    let mut pts_p50 = String::new();
+    let mut pts_p95 = String::new();
+    for (i, s) in hist.iter().enumerate() {
+        let x = pad_l + (i as f32 / (n - 1) as f32) * plot_w;
+        let v50 = if s.rtt_p50_ms.is_finite() { s.rtt_p50_ms.clamp(0.0, ymax) } else { 0.0 };
+        let v95 = if s.rtt_p95_ms.is_finite() { s.rtt_p95_ms.clamp(0.0, ymax) } else { 0.0 };
+        let y50 = pad_t + plot_h * (1.0 - v50 / ymax);
+        let y95 = pad_t + plot_h * (1.0 - v95 / ymax);
+        if !pts_p50.is_empty() {
+            pts_p50.push(' ');
+            pts_p95.push(' ');
+        }
+        pts_p50.push_str(&format!("{x:.1},{y50:.1}"));
+        pts_p95.push_str(&format!("{x:.1},{y95:.1}"));
+    }
+    format!(
+        "<div class=\"chart-panel\"><div class=\"muted\" style=\"font-size:12px;margin-bottom:6px\">TCP RTT trend (ms · p50 blue · p95 coral)</div><svg role=\"img\" aria-label=\"TCP RTT trend chart showing p50 and p95 latency in milliseconds\" viewBox=\"0 0 {w:.0} {h:.0}\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\"><title>TCP RTT trend (p50 / p95 ms)</title><line x1=\"{pad_l}\" y1=\"{pad_t}\" x2=\"{r}\" y2=\"{pad_t}\" stroke=\"var(--grid)\"/><line x1=\"{pad_l}\" y1=\"{b}\" x2=\"{r}\" y2=\"{b}\" stroke=\"var(--border)\"/><text x=\"4\" y=\"{t_lbl}\" fill=\"var(--faint)\" font-size=\"10\" class=\"svg-num\">{ymax:.0} ms</text><text x=\"4\" y=\"{b}\" fill=\"var(--faint)\" font-size=\"10\" class=\"svg-num\">0 ms</text><polyline fill=\"none\" stroke=\"var(--upload)\" stroke-width=\"1.4\" points=\"{pts_p95}\"/><polyline fill=\"none\" stroke=\"var(--download)\" stroke-width=\"1.8\" points=\"{pts_p50}\"/></svg></div>",
+        r = w - pad_r,
+        b = pad_t + plot_h,
+        t_lbl = pad_t + 9.0,
+    )
+}
+
+fn render_deep_telemetry_html(snap: &Snapshot) -> String {
+    let mut out = String::with_capacity(4096);
+    // Transport / L4 Health
+    let tr = &snap.transport;
+    out.push_str(&format!(
+        "<h2>L4 transport &amp; TCP health</h2><p class=\"muted\">TCP RTT p50 <span class=\"mono\">{}</span> · p95 <span class=\"mono\">{}</span> · jitter <span class=\"mono\">{}</span> · SYN <span class=\"mono\">{}</span> · RST <span class=\"mono\">{}</span> · retransmits <span class=\"mono\">{}</span> · zero-window <span class=\"mono\">{}</span></p>",
+        fmt_opt_ms(tr.rtt_ms_p50),
+        fmt_opt_ms(tr.rtt_ms_p95),
+        fmt_opt_ms(tr.jitter_ms),
+        tr.syn_count,
+        tr.rst_count,
+        tr.retransmits_total,
+        tr.zero_window_events,
+    ));
+    out.push_str(&render_tcp_rtt_svg(snap));
+    if !tr.top_ports.is_empty() {
+        out.push_str("<table><thead><tr><th>Port</th><th>Service</th><th class=\"num\">Flows</th><th class=\"num\">Bytes</th></tr></thead><tbody>");
+        for p in tr.top_ports.iter().take(8) {
+            out.push_str(&format!(
+                "<tr><td class=\"mono\">{}/{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                p.port,
+                escape_html(&p.proto),
+                escape_html(&p.service),
+                p.flows,
+                human_bytes(p.bytes),
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+    // DNS Intelligence
+    let dns = &snap.dns;
+    out.push_str(&format!(
+        "<h2>DNS intelligence</h2><p class=\"muted\">Queries <span class=\"mono\">{}</span> · responses <span class=\"mono\">{}</span> · latency p50 <span class=\"mono\">{}</span> · p95 <span class=\"mono\">{}</span> · NOERROR <span class=\"mono\">{}</span> · NXDOMAIN <span class=\"mono\">{}</span> · SERVFAIL <span class=\"mono\">{}</span> · error rate <span class=\"mono\">{:.1}%</span></p>",
+        dns.queries_total,
+        dns.responses_total,
+        fmt_opt_ms(dns.latency_ms_p50),
+        fmt_opt_ms(dns.latency_ms_p95),
+        dns.noerror_count,
+        dns.nxdomain_count,
+        dns.servfail_count,
+        dns.error_rate * 100.0,
+    ));
+    if !dns.qtypes.is_empty() {
+        let qt: Vec<String> = dns.qtypes.iter().take(6).map(|q| format!("{} {:.0}%", escape_html(&q.label), q.share * 100.0)).collect();
+        out.push_str(&format!("<p class=\"faint\">Query types: <span class=\"mono\">{}</span></p>", qt.join(" · ")));
+    }
+    if !dns.top_domains.is_empty() {
+        out.push_str("<table><thead><tr><th>Domain</th><th>Owner</th><th class=\"num\">Queries</th><th class=\"num\">NXDOMAIN</th><th class=\"num\">Entropy</th></tr></thead><tbody>");
+        for d in dns.top_domains.iter().take(8) {
+            out.push_str(&format!(
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{:.2}</td></tr>",
+                escape_html(&d.domain),
+                escape_html(d.service_owner.as_deref().unwrap_or("—")),
+                d.queries,
+                d.nxdomain,
+                d.avg_entropy,
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+    // TLS & Encryption Audit
+    let tls = &snap.tls;
+    out.push_str(&format!(
+        "<h2>TLS &amp; encryption audit</h2><p class=\"muted\">TLS flows <span class=\"mono\">{}</span> · cleartext HTTP <span class=\"mono\">{}</span> · legacy TLS <span class=\"mono\">{}</span> · weak ciphers <span class=\"mono\">{}</span> · {}</p>",
+        tls.flows_tls,
+        tls.flows_cleartext_http,
+        tls.legacy_flows,
+        tls.weak_cipher_flows,
+        escape_html(&tls.visibility_note),
+    ));
+    if !tls.ciphers.is_empty() {
+        let cs: Vec<String> = tls.ciphers.iter().take(4).map(|c| format!("{} ({}, {})", escape_html(&c.suite), escape_html(&c.strength), c.flows)).collect();
+        out.push_str(&format!("<p class=\"faint\">Top ciphers: <span class=\"mono\">{}</span></p>", cs.join(" · ")));
+    }
+    if !tls.top_snis.is_empty() {
+        out.push_str("<table><thead><tr><th>SNI</th><th>Version</th><th>Owner</th><th class=\"num\">Flows</th><th class=\"num\">Bytes</th></tr></thead><tbody>");
+        for s in tls.top_snis.iter().take(8) {
+            out.push_str(&format!(
+                "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                escape_html(&s.sni),
+                escape_html(s.tls_version.as_deref().unwrap_or("—")),
+                escape_html(s.service_owner.as_deref().unwrap_or("—")),
+                s.flows,
+                human_bytes(s.bytes),
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+    // East-West LAN Matrix
+    if !snap.lan_matrix.is_empty() {
+        out.push_str("<h2>East-west LAN matrix</h2><table><thead><tr><th>Source</th><th>Destination</th><th>Protocol</th><th class=\"num\">Flows</th><th class=\"num\">Bytes</th></tr></thead><tbody>");
+        for e in snap.lan_matrix.iter().take(10) {
+            out.push_str(&format!(
+                "<tr><td>{} <span class=\"mono faint\">{}</span></td><td>{} <span class=\"mono faint\">{}</span></td><td class=\"mono\">{}/{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                escape_html(&e.src_name),
+                e.src_ip,
+                escape_html(&e.dst_name),
+                e.dst_ip,
+                escape_html(&e.top_proto),
+                e.top_port,
+                e.flows,
+                human_bytes(e.bytes),
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+    // IPv6 & Local Reachability Probes
+    let v6 = &snap.ipv6;
+    let pr = &snap.probes;
+    let gw = pr.gateway_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "—".to_owned());
+    let res_list: Vec<String> = pr.dns_resolvers.iter().take(4).map(|r| format!("{} ({})", r.ip, fmt_opt_ms(r.rtt_ms))).collect();
+    let res_summary = if res_list.is_empty() { "none".to_owned() } else { res_list.join(", ") };
+    let ml = &snap.ml;
+    out.push_str(&format!(
+        "<h2>IPv6 &amp; local reachability probes</h2><p class=\"muted\">IPv6: <span class=\"mono\">{}</span> hosts · <span class=\"mono\">{}</span> flows · <span class=\"mono\">{}</span> ({} pkts) | Gateway <span class=\"mono\">{}</span> RTT <span class=\"mono\">{}</span> (jitter {}, loss {:.1}%) · DNS resolvers: <span class=\"mono\">{}</span> | ML: <span class=\"mono\">{}</span> flows, <span class=\"mono\">{}</span> updates ({}) | Backend <span class=\"mono\">{}</span>{}</p>",
+        v6.active_hosts,
+        v6.active_flows,
+        human_bytes(v6.bytes),
+        v6.packets,
+        escape_html(&gw),
+        fmt_opt_ms(pr.gateway_rtt_ms),
+        fmt_opt_ms(pr.gateway_jitter_ms),
+        pr.gateway_loss_pct,
+        escape_html(&res_summary),
+        ml.flow_infers,
+        ml.online_updates,
+        if ml.simd_enabled { "SIMD" } else { "scalar" },
+        escape_html(&snap.autonomous.capture_backend),
+        snap.autonomous
+            .capture_fallback_reason
+            .as_deref()
+            .map(|r| format!(" · fallback: {}", escape_html(r)))
+            .unwrap_or_default(),
+    ));
+    if !snap.resolved_findings.is_empty() {
+        out.push_str("<h3>Recently resolved findings</h3><ul>");
+        for rf in snap.resolved_findings.iter().take(8) {
+            out.push_str(&format!("<li><strong>{}</strong> <span class=\"faint\">({})</span></li>", escape_html(&rf.title), escape_html(&rf.device_name)));
+        }
+        out.push_str("</ul>");
+    }
+    out
+}
+
+fn render_deep_telemetry_markdown(snap: &Snapshot) -> String {
+    let mut out = String::new();
+    let tr = &snap.transport;
+    out.push_str(&format!(
+        "## L4 transport & TCP health\n\n- TCP RTT: p50 {} · p95 {} · jitter {}\n- Events: SYN {} · RST {} · retransmits {} · zero-window {}\n\n",
+        fmt_opt_ms(tr.rtt_ms_p50),
+        fmt_opt_ms(tr.rtt_ms_p95),
+        fmt_opt_ms(tr.jitter_ms),
+        tr.syn_count,
+        tr.rst_count,
+        tr.retransmits_total,
+        tr.zero_window_events,
+    ));
+    let dns = &snap.dns;
+    out.push_str(&format!(
+        "## DNS intelligence\n\n- Queries: {} (responses {}) · latency p50 {} · p95 {}\n- Codes: NOERROR {} · NXDOMAIN {} · SERVFAIL {} ({:.1}% error rate)\n",
+        dns.queries_total,
+        dns.responses_total,
+        fmt_opt_ms(dns.latency_ms_p50),
+        fmt_opt_ms(dns.latency_ms_p95),
+        dns.noerror_count,
+        dns.nxdomain_count,
+        dns.servfail_count,
+        dns.error_rate * 100.0,
+    ));
+    for d in dns.top_domains.iter().take(5) {
+        out.push_str(&format!("- `{}` — {} queries, {} NXDOMAIN (H={:.2})\n", d.domain, d.queries, d.nxdomain, d.avg_entropy));
+    }
+    out.push('\n');
+    let tls = &snap.tls;
+    out.push_str(&format!(
+        "## TLS & encryption audit\n\n- TLS flows: {} · Cleartext HTTP: {} · Legacy TLS: {} · Weak ciphers: {}\n- Note: {}\n\n",
+        tls.flows_tls,
+        tls.flows_cleartext_http,
+        tls.legacy_flows,
+        tls.weak_cipher_flows,
+        tls.visibility_note,
+    ));
+    if !snap.lan_matrix.is_empty() {
+        out.push_str("## East-west LAN matrix\n\n");
+        for e in snap.lan_matrix.iter().take(6) {
+            out.push_str(&format!(
+                "- {} ({}) -> {} ({}) · {}/{} · {} ({} flows)\n",
+                e.src_name, e.src_ip, e.dst_name, e.dst_ip, e.top_proto, e.top_port, human_bytes(e.bytes), e.flows
+            ));
+        }
+        out.push('\n');
+    }
+    let v6 = &snap.ipv6;
+    let pr = &snap.probes;
+    let res_md: Vec<String> = pr.dns_resolvers.iter().take(4).map(|r| format!("{} ({})", r.ip, fmt_opt_ms(r.rtt_ms))).collect();
+    let ml = &snap.ml;
+    out.push_str(&format!(
+        "## IPv6 & local reachability probes\n\n- IPv6: {} hosts · {} flows · {} ({} pkts)\n- Gateway probe: {} · RTT {} (jitter {}, loss {:.1}%) · Resolvers: {}\n- ML engine: {} flows · {} updates ({})\n\n",
+        v6.active_hosts,
+        v6.active_flows,
+        human_bytes(v6.bytes),
+        v6.packets,
+        pr.gateway_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "—".to_owned()),
+        fmt_opt_ms(pr.gateway_rtt_ms),
+        fmt_opt_ms(pr.gateway_jitter_ms),
+        pr.gateway_loss_pct,
+        if res_md.is_empty() { "none".to_owned() } else { res_md.join(", ") },
+        ml.flow_infers,
+        ml.online_updates,
+        if ml.simd_enabled { "SIMD" } else { "scalar" },
     ));
     out
 }
@@ -1070,12 +1352,19 @@ pub fn report_markdown(snap: &Snapshot, profile: &Profile) -> String {
         "**Verdict:** {verdict_txt} — {verdict_detail}\n\n"
     ));
     out.push_str(&format!(
-        "- Mode: {} ({})\n- Generated: {}\n- Devices: {} ({} online)\n- Traffic: ↓ {} Mbps · ↑ {} Mbps · {} session / {} packets\n\n",
+        "- Mode: {} ({}) · Capture backend: {}{}\n- Generated: {}\n- Devices: {} ({} online) · Auto-scan: every {}s\n- Traffic: ↓ {} Mbps · ↑ {} Mbps · {} session / {} packets\n\n",
         snap.capture.mode,
         snap.capture.iface.as_deref().unwrap_or("—"),
+        snap.autonomous.capture_backend,
+        snap.autonomous
+            .capture_fallback_reason
+            .as_deref()
+            .map(|r| format!(" (fallback: {r})"))
+            .unwrap_or_default(),
         utc_datetime(snap.now),
         snap.totals.devices,
         snap.totals.online,
+        snap.autonomous.auto_scan_interval_secs,
         mbps(snap.totals.down_mbps),
         mbps(snap.totals.up_mbps),
         human_bytes(snap.totals.bytes_total),
@@ -1144,17 +1433,24 @@ pub fn report_markdown(snap: &Snapshot, profile: &Profile) -> String {
         }
         out.push('\n');
     }
+    out.push_str(&render_deep_telemetry_markdown(snap));
     if !snap.interfaces.is_empty() {
         out.push_str("## Host interfaces\n\n");
         for iface in &snap.interfaces {
             let spd = iface.speed_mbps.map(|s| format!("{s} Mbps")).unwrap_or_else(|| "unknown".to_owned());
             out.push_str(&format!(
-                "- `{}` ({}, {}, drops {}, errors {}) — {}\n",
+                "- `{}` ({}, {}, ↓{} ↑{} Mbps, drops {} [+{}], errors {} [+{}], IPv4: {}, IPv6: {}) — {}\n",
                 iface.name,
                 iface.operstate,
                 spd,
+                mbps(iface.rx_mbps),
+                mbps(iface.tx_mbps),
                 iface.rx_dropped + iface.tx_dropped,
+                iface.drops_delta,
                 iface.rx_errors + iface.tx_errors,
+                iface.errors_delta,
+                iface.ipv4.len(),
+                iface.ipv6.len(),
                 iface.visibility_note
             ));
         }
@@ -1320,7 +1616,7 @@ mod tests {
         let html = report_html(&snap, &Profile::default());
         // Throughput trend SVG
         assert!(html.contains("Throughput trend"));
-        assert!(html.contains("−120s"));
+        assert!(html.contains("−600s"));
         assert!(html.contains(">now</text>"));
         assert!(html.contains(">Mbps</text>"));
         assert!(html.contains("stroke=\"var(--download)\""));
@@ -1412,5 +1708,50 @@ mod tests {
     fn file_stamp_is_stable_and_sortable() {
         assert_eq!(file_stamp(0.0), "19700101-000000");
         assert_eq!(file_stamp(1_700_000_000.0), "20231114-221320");
+    }
+
+    #[test]
+    fn deep_telemetry_sections_render_and_escape_untrusted_dns_and_sni() {
+        let mut snap = PreviewBackend::new().snapshot();
+        snap.dns.top_domains.insert(
+            0,
+            np_core::model::DomainStat {
+                domain: "<script>alert(1)</script>.example".to_owned(),
+                queries: 42,
+                nxdomain: 3,
+                avg_entropy: 3.1,
+                service_owner: None,
+                last_seen: snap.now,
+            },
+        );
+        snap.tls.top_snis.insert(
+            0,
+            np_core::model::SniStat {
+                sni: "<img src=x>.bad".to_owned(),
+                flows: 5,
+                bytes: 2048,
+                tls_version: Some("TLS 1.3".to_owned()),
+                service_owner: None,
+            },
+        );
+        let html = report_html(&snap, &Profile::default());
+        assert!(html.contains("L4 transport &amp; TCP health"));
+        assert!(html.contains("DNS intelligence"));
+        assert!(html.contains("TLS &amp; encryption audit"));
+        assert!(html.contains("East-west LAN matrix"));
+        assert!(html.contains("IPv6 &amp; local reachability probes"));
+        assert!(html.contains("TCP RTT trend"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;.example"));
+        assert!(html.contains("&lt;img src=x&gt;.bad"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        let without_ns = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
+        assert!(!without_ns.contains("http://"));
+        assert!(!without_ns.contains("https://"));
+        let md = report_markdown(&snap, &Profile::default());
+        assert!(md.contains("## L4 transport & TCP health"));
+        assert!(md.contains("## DNS intelligence"));
+        assert!(md.contains("## TLS & encryption audit"));
+        assert!(md.contains("## East-west LAN matrix"));
+        assert!(md.contains("## IPv6 & local reachability probes"));
     }
 }

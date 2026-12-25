@@ -91,6 +91,47 @@ pub fn identify_service(host: &str) -> Option<ServiceInfo> {
     None
 }
 
+/// Extract an honest registrable domain label for external hosts not in the curated rule table.
+pub fn fallback_domain_owner(host: &str) -> Option<(String, &'static str)> {
+    let raw = host.trim();
+    if raw.is_empty() || raw.parse::<std::net::SocketAddr>().is_ok() {
+        return None;
+    }
+    let stripped = if let Some(inner) = raw.strip_prefix('[') {
+        inner.split(']').next().unwrap_or(raw)
+    } else if raw.matches(':').count() == 1 {
+        raw.split(':').next().unwrap_or(raw)
+    } else {
+        raw
+    };
+    let h = stripped.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty()
+        || h.contains(':')
+        || h.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    let parts: Vec<&str> = h.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let last = *parts.last()?;
+    if last == "local"
+        || last == "lan"
+        || last == "home"
+        || last == "arpa"
+        || !last.chars().any(|c| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let reg = if parts.len() >= 3 && parts[parts.len() - 1].len() == 2 && parts[parts.len() - 2].len() <= 3 {
+        format!("{}.{}.{}", parts[parts.len() - 3], parts[parts.len() - 2], last)
+    } else {
+        format!("{}.{}", parts[parts.len() - 2], last)
+    };
+    Some((reg, "External domain (passive metadata)"))
+}
+
 /// Honest owner hint extracted from a device hostname (never verified identity).
 pub fn owner_hint_from_hostname(hostname: Option<&str>) -> Option<String> {
     let raw = hostname?.trim();
@@ -272,7 +313,20 @@ impl PatternTracker {
             Some(s) => s,
             None => return,
         };
-        let key = (device_ip, info.owner.to_owned());
+        self.observe_flow_owner(flow_id, device_ip, info.owner, host, first_seen, now);
+        let _ = rate_mbps;
+    }
+
+    pub fn observe_flow_owner(
+        &mut self,
+        flow_id: u64,
+        device_ip: Ipv4Addr,
+        owner: &str,
+        host: &str,
+        first_seen: f64,
+        now: f64,
+    ) {
+        let key = (device_ip, owner.to_owned());
         if !self.series.contains_key(&key) && self.series.len() >= MAX_SERIES_KEYS {
             self.prune(now);
             if self.series.len() >= MAX_SERIES_KEYS {
@@ -305,8 +359,7 @@ impl PatternTracker {
                 }
             }
         }
-        let sec = now.floor() as i64;
-        let _ = (sec, rate_mbps); // summed group rate recorded once per second in build_patterns
+        let _ = now;
     }
 
     fn record_group_rate(&mut self, device_ip: Ipv4Addr, owner: &str, now: f64, total_rate_mbps: f32) {
@@ -361,6 +414,9 @@ impl PatternTracker {
             if let Some(info) = identify_service(host) {
                 self.observe_flow(f.id, f.device_ip, host, f.first_seen, now, f.rate_mbps);
                 groups.entry((f.device_ip, info.owner.to_owned())).or_default().push(f);
+            } else if let Some((dom_owner, _)) = fallback_domain_owner(host) {
+                self.observe_flow_owner(f.id, f.device_ip, &dom_owner, host, f.first_seen, now);
+                groups.entry((f.device_ip, dom_owner)).or_default().push(f);
             }
         }
         let visibility_note = if capture_mode == "demo" {
@@ -398,10 +454,13 @@ impl PatternTracker {
                 last = last.max(f.last_seen);
                 *rhythms.entry(f.rhythm.as_str()).or_insert(0) += 1;
             }
-            let info = match sample_info {
-                Some(i) => i,
-                None => continue,
-            };
+            let info = sample_info.unwrap_or(ServiceInfo {
+                owner: "External domain",
+                category: "external",
+                role: "External domain (passive metadata)",
+                update_like: false,
+                iot_like: false,
+            });
             self.record_group_rate(ip, &owner, now, rate);
             let st = self.series.get(&(ip, owner.clone()));
             let (arrivals_in_win, interval_cv) = match st {
@@ -821,5 +880,17 @@ mod tests {
         assert!(p.interval_cv.expect("cv") < 0.01, "expected ~0 CV, got {:?}", p.interval_cv);
         // Trend records summed concurrent rate (1.5 + 1.0 + 0.5 + 0.8 = 3.8), not single-flow max.
         assert!((p.trend[0] - 3.8).abs() < 0.01, "trend={:?}", p.trend);
+    }
+
+    #[test]
+    fn fallback_domain_owner_rejects_ip_and_port_literals() {
+        assert!(fallback_domain_owner("45.33.12.88:4444").is_none());
+        assert!(fallback_domain_owner("192.168.140.201").is_none());
+        assert!(fallback_domain_owner("[2001:db8::1]:443").is_none());
+        assert!(fallback_domain_owner("2001:db8::1").is_none());
+        assert_eq!(
+            fallback_domain_owner("cdn.dropzone.example:443").map(|(d, _)| d),
+            Some("dropzone.example".to_owned())
+        );
     }
 }

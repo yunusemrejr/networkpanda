@@ -1,9 +1,9 @@
-//! Interactive data-visualization charts for the networkpanda instrument console.
+//! Interactive telemetry charts for the networkpanda console.
 //!
-//! Every chart enforces anti-slop telemetry discipline:
-//! - Explicit units, time window, zero baseline for magnitude bars, and labeled scales.
+//! Chart invariants:
+//! - Explicit units, labeled time windows, zero-based magnitude axes, and readable scales.
 //! - Distinct download (`theme::download()`) vs upload (`theme::upload()`) channels.
-//! - Interactive hover crosshairs and click-to-filter/inspect actions where meaningful.
+//! - Interactive hover crosshairs with real UTC timestamps and click-to-drill actions.
 
 use crate::gui::{theme, widgets as w};
 use eframe::egui::{
@@ -11,9 +11,60 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 use np_core::model::{
-    ClassHistorySample, ClassTotal, EventItem, FrequencyBucket, NetworkPattern, TrafficSample,
+    ClassHistorySample, ClassTotal, EventItem, FrequencyBucket, LanMatrixEntry, NetworkPattern,
+    TrafficSample,
 };
 use std::collections::HashMap;
+
+/// Slice a chronological sample series to the trailing `window_secs` (0 = all).
+pub fn slice_window<T, F>(samples: &[T], now: f64, window_secs: u16, ts: F) -> &[T]
+where
+    F: Fn(&T) -> f64,
+{
+    if window_secs == 0 || samples.len() <= 2 {
+        return samples;
+    }
+    let cutoff = now - window_secs as f64;
+    let first_ts = ts(&samples[0]);
+    let last_ts = ts(&samples[samples.len() - 1]);
+    if last_ts <= 0.0 || first_ts > last_ts {
+        let keep = (window_secs as usize).clamp(2, samples.len());
+        return &samples[samples.len() - keep..];
+    }
+    let idx = samples.partition_point(|s| ts(s) < cutoff);
+    if idx >= samples.len().saturating_sub(2) {
+        let keep = (window_secs as usize).clamp(2, samples.len());
+        &samples[samples.len() - keep..]
+    } else {
+        &samples[idx..]
+    }
+}
+
+/// Format a relative chart tick offset cleanly (`−45s`, `−2m`, `−2m30s`, `−10m`).
+pub fn format_time_offset(secs: f32) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s == 0 {
+        "now".to_owned()
+    } else if s < 60 {
+        format!("−{s}s")
+    } else if s.is_multiple_of(60) {
+        format!("−{}m", s / 60)
+    } else {
+        format!("−{}m{}s", s / 60, s % 60)
+    }
+}
+
+/// Format an overall window duration (`1m`, `5m`, `10m`, `2m`).
+pub fn format_window_span(secs: f32) -> String {
+    let s = secs.max(1.0).round() as u64;
+    if s < 60 {
+        format!("{s}s")
+    } else if s.is_multiple_of(60) {
+        format!("{}m", s / 60)
+    } else {
+        format!("{}m{}s", s / 60, s % 60)
+    }
+}
 
 /// Rhythm color mapped consistently across charts and tables.
 pub fn rhythm_color(rhythm: &str) -> Color32 {
@@ -28,7 +79,7 @@ pub fn rhythm_color(rhythm: &str) -> Color32 {
     }
 }
 
-fn nice_ceil(v: f32) -> f32 {
+pub(crate) fn nice_ceil(v: f32) -> f32 {
     let v = v.max(0.1);
     let mag = 10_f32.powf(v.log10().floor());
     let norm = v / mag;
@@ -50,7 +101,7 @@ fn nice_ceil(v: f32) -> f32 {
     step * mag
 }
 
-fn percentile(vals: &[f32], q: f32) -> f32 {
+pub(crate) fn percentile(vals: &[f32], q: f32) -> f32 {
     let mut clean: Vec<f32> = vals
         .iter()
         .copied()
@@ -181,7 +232,7 @@ pub fn throughput_oscilloscope(
         let lbl = if i == x_labels - 1 {
             "now".to_owned()
         } else {
-            format!("−{:.0}s", seconds * (1.0 - frac))
+            format_time_offset(seconds * (1.0 - frac))
         };
         let align = if i == 0 {
             Align2::LEFT_TOP
@@ -235,10 +286,7 @@ pub fn throughput_oscilloscope(
             mesh.add_triangle(a + 1, a + 3, a + 2);
         }
         painter.add(Shape::mesh(mesh));
-        painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, col)));
-        if let Some(&last) = pts.last() {
-            painter.circle_filled(last, 3.0, col);
-        }
+        painter.add(Shape::line(pts, Stroke::new(stroke_w, col)));
     };
     draw_area_line(&up, theme::upload(), 38, 1.5);
     draw_area_line(&down, theme::download(), 42, 1.9);
@@ -274,7 +322,7 @@ pub fn throughput_oscilloscope(
         let ts = if s.t > 1_000_000.0 {
             w::utc_hms(s.t)
         } else {
-            format!("−{:.0}s", seconds * (1.0 - frac))
+            format_time_offset(seconds * (1.0 - frac))
         };
         let line1 = format!("{ts} · {} pkt/s", w::compact_count(s.pps.max(0.0).round() as u64));
         let line2 = format!(
@@ -303,6 +351,7 @@ pub fn packet_rate_chart(
     rect: Rect,
     history: &[TrafficSample],
     seconds: f32,
+    id_salt: &str,
 ) {
     if rect.width() < 80.0 || rect.height() < 50.0 {
         return;
@@ -342,7 +391,7 @@ pub fn packet_rate_chart(
         painter.text(Pos2::new(plot.left() - 6.0, y), Align2::RIGHT_CENTER, lbl, theme::data(9.5), theme::faint());
     }
     painter.text(Pos2::new(rect.left(), plot.top() - 2.0), Align2::LEFT_TOP, "pkt/s", theme::sans_md(9.5), theme::faint());
-    painter.text(Pos2::new(plot.left(), plot.bottom() + 4.0), Align2::LEFT_TOP, format!("−{seconds:.0}s"), theme::data(9.5), theme::faint());
+    painter.text(Pos2::new(plot.left(), plot.bottom() + 4.0), Align2::LEFT_TOP, format_time_offset(seconds), theme::data(9.5), theme::faint());
     painter.text(Pos2::new(plot.right(), plot.bottom() + 4.0), Align2::RIGHT_TOP, "now", theme::data(9.5), theme::faint());
 
     let x_at = |i: usize| -> f32 { plot.left() + (i as f32 / (n - 1) as f32) * plot.width() };
@@ -364,12 +413,9 @@ pub fn packet_rate_chart(
         mesh.add_triangle(a + 1, a + 3, a + 2);
     }
     painter.add(Shape::mesh(mesh));
-    painter.add(Shape::line(pts.clone(), Stroke::new(1.8, col)));
-    if let Some(&last) = pts.last() {
-        painter.circle_filled(last, 3.0, col);
-    }
+    painter.add(Shape::line(pts, Stroke::new(1.8, col)));
 
-    let resp = ui.interact(plot, ui.scope_id().with("ov_pps_chart"), Sense::hover());
+    let resp = ui.interact(plot, ui.scope_id().with(id_salt), Sense::hover());
     if let Some(pos) = resp.hover_pos() {
         let frac = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
         let idx = ((frac * (n - 1) as f32).round() as usize).min(n - 1);
@@ -1013,6 +1059,11 @@ pub fn device_service_heatmap(
             svcs.push(p.service_owner.clone());
         }
     }
+    devs.retain(|d| svcs.iter().any(|s| cell_info.contains_key(&(d.clone(), s.clone()))));
+    if devs.is_empty() || svcs.is_empty() {
+        painter.text(rect.center(), Align2::CENTER_CENTER, "No service patterns attributed yet", theme::sans(11.0), theme::faint());
+        return None;
+    }
     let cols = svcs.len().max(1);
     let rows = devs.len().max(1);
     let cell_w = ((rect.width() - label_w) / cols as f32).max(28.0);
@@ -1078,6 +1129,470 @@ pub fn device_service_heatmap(
     clicked
 }
 
+/// Input series for `multi_series_chart`.
+pub struct SeriesInput<'a> {
+    pub label: &'a str,
+    pub color: Color32,
+    pub values: &'a [f32],
+    pub fill_alpha: u8,
+    pub stroke_width: f32,
+}
+
+/// Generic 1-to-3 series interactive time-series chart with Y units, optional dashed
+/// reference line, and hover crosshair showing real UTC timestamp + series values.
+#[allow(clippy::too_many_arguments)]
+pub fn multi_series_chart(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    timestamps: &[f64],
+    series: &[SeriesInput<'_>],
+    unit: &str,
+    seconds: f32,
+    ref_line: Option<(f32, &str, Color32)>,
+    id_salt: &str,
+) {
+    if rect.width() < 80.0 || rect.height() < 50.0 {
+        return;
+    }
+    let axis_l = 44.0;
+    let axis_t = 14.0;
+    let axis_b = 18.0;
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + axis_l, rect.top() + axis_t),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - axis_b),
+    );
+    if plot.width() < 40.0 || plot.height() < 28.0 {
+        return;
+    }
+    painter.rect_filled(plot, CornerRadius::same(2), theme::deep());
+    painter.rect_stroke(
+        plot,
+        CornerRadius::same(2),
+        Stroke::new(1.0, theme::alpha(theme::border(), 140)),
+        StrokeKind::Inside,
+    );
+    let n = timestamps.len();
+    if n < 2 || series.is_empty() || series.iter().all(|s| s.values.len() < 2) {
+        painter.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            "Waiting for samples…",
+            theme::sans(11.0),
+            theme::faint(),
+        );
+        return;
+    }
+    let mut peak = 0.0_f32;
+    for s in series {
+        for &v in s.values.iter().take(n) {
+            if v.is_finite() && v > peak {
+                peak = v;
+            }
+        }
+    }
+    if let Some((rv, _, _)) = ref_line {
+        if rv.is_finite() && rv > peak {
+            peak = rv;
+        }
+    }
+    let y_max = nice_ceil((peak * 1.15).max(0.5));
+
+    for step in 0..=4 {
+        let frac = step as f32 / 4.0;
+        let y = plot.bottom() - frac * plot.height();
+        let col = if step == 0 {
+            theme::alpha(theme::border(), 190)
+        } else {
+            theme::grid()
+        };
+        painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, col));
+        let val = y_max * frac;
+        let lbl = if y_max < 2.0 {
+            format!("{val:.2}")
+        } else if y_max < 10.0 {
+            format!("{val:.1}")
+        } else {
+            format!("{val:.0}")
+        };
+        painter.text(Pos2::new(plot.left() - 6.0, y), Align2::RIGHT_CENTER, lbl, theme::data(9.5), theme::faint());
+    }
+    painter.text(Pos2::new(plot.left(), rect.top()), Align2::LEFT_TOP, unit, theme::sans_md(9.0), theme::faint());
+
+    // Legend at top-right above plot.
+    let mut lx = plot.right();
+    for s in series.iter().rev() {
+        let tw = w::measure(painter, s.label, &theme::sans(9.5));
+        painter.text(Pos2::new(lx, rect.top() + 5.0), Align2::RIGHT_CENTER, s.label, theme::sans(9.5), theme::dim());
+        lx -= tw + 4.0;
+        painter.line_segment([Pos2::new(lx - 10.0, rect.top() + 5.0), Pos2::new(lx, rect.top() + 5.0)], Stroke::new(2.0, s.color));
+        lx -= 18.0;
+    }
+
+    for i in 0..=4 {
+        let frac = i as f32 / 4.0;
+        let x = plot.left() + frac * plot.width();
+        if i > 0 && i < 4 {
+            painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, theme::alpha(theme::grid(), 140)));
+        }
+        let lbl = if i == 4 { "now".to_owned() } else { format_time_offset(seconds * (1.0 - frac)) };
+        let align = if i == 0 { Align2::LEFT_TOP } else if i == 4 { Align2::RIGHT_TOP } else { Align2::CENTER_TOP };
+        painter.text(Pos2::new(x, plot.bottom() + 4.0), align, lbl, theme::data(9.5), theme::faint());
+    }
+
+    let x_at = |i: usize| -> f32 { plot.left() + (i as f32 / (n - 1) as f32) * plot.width() };
+    let y_at = |v: f32| -> f32 { plot.bottom() - (v / y_max).clamp(0.0, 1.0) * plot.height() };
+
+    if let Some((rv, rlbl, rcol)) = ref_line {
+        if rv > 0.0 && rv < y_max * 0.96 {
+            let ry = y_at(rv);
+            draw_dashed_hline(painter, plot.left() + 2.0, plot.right() - 2.0, ry, Stroke::new(1.0, theme::alpha(rcol, 130)), 4.0, 4.0);
+            painter.text(Pos2::new(plot.right() - 4.0, (ry - 7.0).max(plot.top() + 8.0)), Align2::RIGHT_CENTER, rlbl, theme::data(8.5), theme::alpha(rcol, 200));
+        }
+    }
+
+    for s in series {
+        let m = s.values.len().min(n);
+        if m < 2 {
+            continue;
+        }
+        let pts: Vec<Pos2> = (0..m)
+            .map(|i| {
+                let v = s.values[i];
+                let clean = if v.is_finite() && v > 0.0 { v } else { 0.0 };
+                Pos2::new(x_at(i), y_at(clean))
+            })
+            .collect();
+        if s.fill_alpha > 0 {
+            let mut mesh = Mesh::default();
+            for pt in &pts {
+                mesh.colored_vertex(*pt, theme::alpha(s.color, s.fill_alpha));
+                mesh.colored_vertex(Pos2::new(pt.x, plot.bottom()), theme::alpha(s.color, 4));
+            }
+            for i in 0..(pts.len() - 1) {
+                let a = (i * 2) as u32;
+                mesh.add_triangle(a, a + 1, a + 2);
+                mesh.add_triangle(a + 1, a + 3, a + 2);
+            }
+            painter.add(Shape::mesh(mesh));
+        }
+        painter.add(Shape::line(pts, Stroke::new(s.stroke_width, s.color)));
+    }
+
+    let resp = ui.interact(plot, ui.scope_id().with(id_salt), Sense::hover());
+    if let Some(pos) = resp.hover_pos() {
+        let frac = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+        let idx = ((frac * (n - 1) as f32).round() as usize).min(n - 1);
+        let hx = x_at(idx);
+        painter.line_segment([Pos2::new(hx, plot.top()), Pos2::new(hx, plot.bottom())], Stroke::new(1.0, theme::alpha(theme::text(), 110)));
+        let mut parts = Vec::with_capacity(series.len());
+        for s in series {
+            if let Some(&v) = s.values.get(idx) {
+                let clean = if v.is_finite() && v > 0.0 { v } else { 0.0 };
+                painter.circle_filled(Pos2::new(hx, y_at(clean)), 3.2, s.color);
+                let num = if clean >= 100.0 { format!("{clean:.0}") } else if clean >= 10.0 { format!("{clean:.1}") } else { format!("{clean:.2}") };
+                parts.push(format!("{} {num}", s.label));
+            }
+        }
+        let ts = if timestamps[idx] > 1_000_000.0 {
+            w::utc_hms(timestamps[idx])
+        } else {
+            format_time_offset(seconds * (1.0 - frac))
+        };
+        let line1 = format!("{ts} · {unit}");
+        let line2 = parts.join("  ·  ");
+        let w1 = w::measure(painter, &line1, &theme::data(9.5));
+        let w2 = w::measure(painter, &line2, &theme::data_md(10.0));
+        let box_w = w1.max(w2) + 16.0;
+        let box_h = 34.0;
+        let bx = (hx + 10.0).min(plot.right() - box_w - 4.0).max(plot.left() + 4.0);
+        let tr = Rect::from_min_size(Pos2::new(bx, plot.top() + 6.0), Vec2::new(box_w, box_h));
+        painter.rect_filled(tr, CornerRadius::same(3), theme::alpha(theme::panel(), 242));
+        painter.rect_stroke(tr, CornerRadius::same(3), Stroke::new(1.0, theme::border()), StrokeKind::Inside);
+        painter.text(Pos2::new(tr.left() + 8.0, tr.top() + 10.0), Align2::LEFT_CENTER, line1, theme::data(9.5), theme::faint());
+        painter.text(Pos2::new(tr.left() + 8.0, tr.top() + 24.0), Align2::LEFT_CENTER, line2, theme::data_md(10.0), theme::text());
+    }
+}
+
+/// Time-bucketed stacked bar chart for anomaly/event counts (SYN/RST/Retrans, DNS rcodes).
+#[allow(clippy::too_many_arguments)]
+pub fn stacked_event_bars(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    timestamps: &[f64],
+    series: &[(&str, Color32, Vec<u32>)],
+    unit: &str,
+    seconds: f32,
+    id_salt: &str,
+) {
+    if rect.width() < 80.0 || rect.height() < 50.0 {
+        return;
+    }
+    let axis_l = 40.0;
+    let axis_t = 14.0;
+    let axis_b = 18.0;
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + axis_l, rect.top() + axis_t),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - axis_b),
+    );
+    if plot.width() < 40.0 || plot.height() < 28.0 {
+        return;
+    }
+    painter.rect_filled(plot, CornerRadius::same(2), theme::deep());
+    painter.rect_stroke(plot, CornerRadius::same(2), Stroke::new(1.0, theme::alpha(theme::border(), 140)), StrokeKind::Inside);
+
+    let n = timestamps.len();
+    if n == 0 || series.is_empty() {
+        painter.text(plot.center(), Align2::CENTER_CENTER, "No events recorded in window", theme::sans(11.0), theme::faint());
+        return;
+    }
+    // Downsample into <= 48 crisp bars so 600s windows remain readable.
+    let buckets = n.clamp(1, 48);
+    let mut agg: Vec<Vec<u32>> = vec![vec![0; buckets]; series.len()];
+    let mut b_ts = vec![0.0_f64; buckets];
+    for (i, &ts) in timestamps.iter().enumerate() {
+        let b = (i * buckets / n).min(buckets - 1);
+        b_ts[b] = ts;
+        for (si, (_, _, vals)) in series.iter().enumerate() {
+            if let Some(&v) = vals.get(i) {
+                agg[si][b] = agg[si][b].saturating_add(v);
+            }
+        }
+    }
+    let mut max_sum = 1u32;
+    for b in 0..buckets {
+        let sum: u32 = agg.iter().map(|col| col[b]).sum();
+        max_sum = max_sum.max(sum);
+    }
+    let y_max = nice_ceil((max_sum as f32 * 1.15).max(1.0));
+
+    for step in 0..=4 {
+        let frac = step as f32 / 4.0;
+        let y = plot.bottom() - frac * plot.height();
+        painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, theme::grid()));
+        painter.text(Pos2::new(plot.left() - 6.0, y), Align2::RIGHT_CENTER, w::compact_count((y_max * frac).round() as u64), theme::data(9.5), theme::faint());
+    }
+    painter.text(Pos2::new(plot.left(), rect.top()), Align2::LEFT_TOP, unit, theme::sans_md(9.0), theme::faint());
+
+    let mut lx = plot.right();
+    for (lbl, col, _) in series.iter().rev() {
+        let tw = w::measure(painter, lbl, &theme::sans(9.5));
+        painter.text(Pos2::new(lx, rect.top() + 5.0), Align2::RIGHT_CENTER, *lbl, theme::sans(9.5), theme::dim());
+        lx -= tw + 4.0;
+        painter.rect_filled(Rect::from_center_size(Pos2::new(lx - 4.0, rect.top() + 5.0), Vec2::new(7.0, 7.0)), CornerRadius::same(1), *col);
+        lx -= 14.0;
+    }
+
+    painter.text(Pos2::new(plot.left(), plot.bottom() + 4.0), Align2::LEFT_TOP, format_time_offset(seconds), theme::data(9.5), theme::faint());
+    painter.text(Pos2::new(plot.right(), plot.bottom() + 4.0), Align2::RIGHT_TOP, "now", theme::data(9.5), theme::faint());
+
+    let slot = plot.width() / buckets as f32;
+    let bar_w = (slot - 1.5).max(1.5);
+    for b in 0..buckets {
+        let x = plot.left() + b as f32 * slot + (slot - bar_w) * 0.5;
+        let mut base_y = plot.bottom();
+        for ((_, col, _), col_vals) in series.iter().zip(agg.iter()) {
+            let v = col_vals[b];
+            if v == 0 {
+                continue;
+            }
+            let h = ((v as f32 / y_max) * plot.height()).max(1.5).min(base_y - plot.top());
+            let br = Rect::from_min_max(Pos2::new(x, base_y - h), Pos2::new(x + bar_w, base_y));
+            painter.rect_filled(br, CornerRadius::ZERO, theme::alpha(*col, 210));
+            base_y -= h;
+        }
+    }
+
+    let resp = ui.interact(plot, ui.scope_id().with(id_salt), Sense::hover());
+    if let Some(pos) = resp.hover_pos() {
+        let b = (((pos.x - plot.left()) / slot).floor() as usize).min(buckets - 1);
+        let hx = plot.left() + (b as f32 + 0.5) * slot;
+        painter.line_segment([Pos2::new(hx, plot.top()), Pos2::new(hx, plot.bottom())], Stroke::new(1.0, theme::alpha(theme::text(), 100)));
+        let mut parts = Vec::new();
+        for (si, (lbl, _, _)) in series.iter().enumerate() {
+            parts.push(format!("{lbl} {}", agg[si][b]));
+        }
+        let ts = if b_ts[b] > 1_000_000.0 { w::utc_hms(b_ts[b]) } else { format_time_offset(seconds * (1.0 - b as f32 / buckets.max(1) as f32)) };
+        let tip = format!("{ts} · {}", parts.join(" · "));
+        let tw = w::measure(painter, &tip, &theme::data(9.5)) + 14.0;
+        let tx = (hx + 8.0).min(plot.right() - tw - 4.0).max(plot.left() + 4.0);
+        let tr = Rect::from_min_size(Pos2::new(tx, plot.top() + 6.0), Vec2::new(tw, 20.0));
+        painter.rect_filled(tr, CornerRadius::same(2), theme::alpha(theme::panel(), 242));
+        painter.rect_stroke(tr, CornerRadius::same(2), Stroke::new(1.0, theme::border()), StrokeKind::Inside);
+        painter.text(tr.center(), Align2::CENTER_CENTER, tip, theme::data(9.5), theme::text());
+    }
+}
+
+/// Row specification for `horizontal_bar_list`.
+pub struct RankBarRow {
+    pub label: String,
+    pub detail: String,
+    pub value_text: String,
+    pub value: f32,
+    pub color: Color32,
+}
+
+/// Ranked horizontal bar list with zero-based magnitude bars and click-to-drill.
+pub fn horizontal_bar_list(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    rows: &[RankBarRow],
+    empty_msg: &str,
+    id_salt: &str,
+) -> Option<usize> {
+    if rect.width() < 80.0 || rect.height() < 24.0 {
+        return None;
+    }
+    if rows.is_empty() {
+        painter.text(rect.center(), Align2::CENTER_CENTER, empty_msg, theme::sans(11.0), theme::faint());
+        return None;
+    }
+    let max_val = rows.iter().map(|r| r.value.max(0.0)).fold(0.001_f32, f32::max);
+    let row_h = 26.0;
+    let max_rows = ((rect.height() / row_h).floor() as usize).max(1);
+    let mut clicked = None;
+    for (idx, row) in rows.iter().take(max_rows).enumerate() {
+        let y = rect.top() + idx as f32 * row_h;
+        let r = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), row_h - 2.0));
+        let resp = ui.interact(r, ui.scope_id().with((id_salt, idx)), Sense::click());
+        if resp.hovered() {
+            painter.rect_filled(r, CornerRadius::same(2), theme::alpha(theme::raised(), 180));
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let val_font = theme::data(10.0);
+        let vw = w::measure(painter, &row.value_text, &val_font);
+        let text_max = (r.width() - vw - 14.0).max(40.0);
+        let label_fit = w::fit_text(painter, &row.label, &theme::sans_md(11.0), text_max * 0.62);
+        let lw = w::measure(painter, &label_fit, &theme::sans_md(11.0));
+        painter.text(Pos2::new(r.left() + 4.0, r.top() + 8.0), Align2::LEFT_CENTER, label_fit, theme::sans_md(11.0), theme::text());
+        if !row.detail.is_empty() && text_max - lw > 48.0 {
+            let det_fit = w::fit_text(painter, &row.detail, &theme::sans(10.0), text_max - lw - 10.0);
+            painter.text(Pos2::new(r.left() + 10.0 + lw, r.top() + 8.0), Align2::LEFT_CENTER, det_fit, theme::sans(10.0), theme::faint());
+        }
+        painter.text(Pos2::new(r.right() - 4.0, r.top() + 8.0), Align2::RIGHT_CENTER, &row.value_text, val_font, theme::dim());
+
+        let track = Rect::from_min_size(Pos2::new(r.left() + 4.0, r.bottom() - 5.0), Vec2::new((r.width() - 8.0).max(4.0), 3.0));
+        painter.rect_filled(track, CornerRadius::same(1), theme::grid());
+        let frac = (row.value / max_val).clamp(0.0, 1.0);
+        if frac > 0.0 {
+            let fill = Rect::from_min_size(track.min, Vec2::new((track.width() * frac).max(2.0), track.height()));
+            painter.rect_filled(fill, CornerRadius::same(1), row.color);
+        }
+        if resp.clicked() {
+            clicked = Some(idx);
+        }
+    }
+    clicked
+}
+
+/// Interactive east-west LAN communication matrix heatmap.
+/// Returns `Some((src_ip, dst_ip))` when a populated cell is clicked.
+pub fn lan_matrix_heatmap(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    entries: &[LanMatrixEntry],
+    id_salt: &str,
+) -> Option<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+    if rect.width() < 140.0 || rect.height() < 60.0 {
+        return None;
+    }
+    if entries.is_empty() {
+        painter.text(rect.center(), Align2::CENTER_CENTER, "No east-west LAN pairs observed yet", theme::sans(11.0), theme::faint());
+        return None;
+    }
+    let mut hosts: Vec<(std::net::Ipv4Addr, String)> = Vec::new();
+    let mut lookup: HashMap<(std::net::Ipv4Addr, std::net::Ipv4Addr), &LanMatrixEntry> = HashMap::new();
+    let max_hosts = ((rect.height() - 24.0) / 22.0).floor().clamp(3.0, 8.0) as usize;
+    for e in entries {
+        if !hosts.iter().any(|(ip, _)| *ip == e.src_ip) && hosts.len() < max_hosts {
+            hosts.push((e.src_ip, e.src_name.clone()));
+        }
+        if !hosts.iter().any(|(ip, _)| *ip == e.dst_ip) && hosts.len() < max_hosts {
+            hosts.push((e.dst_ip, e.dst_name.clone()));
+        }
+        lookup.insert((e.src_ip, e.dst_ip), e);
+    }
+    let n = hosts.len().max(1);
+    let label_w = 108.0_f32.min(rect.width() * 0.28);
+    let header_h = 22.0;
+    let cell_w = ((rect.width() - label_w) / n as f32).max(28.0);
+    let cell_h = ((rect.height() - header_h) / n as f32).clamp(16.0, 28.0);
+    let max_bytes = entries.iter().map(|e| e.bytes).max().unwrap_or(1).max(1) as f32;
+
+    for (c, (_, name)) in hosts.iter().enumerate() {
+        let x = rect.left() + label_w + c as f32 * cell_w;
+        let lbl = w::fit_text(painter, name, &theme::sans_md(9.5), cell_w - 4.0);
+        painter.text(Pos2::new(x + cell_w * 0.5, rect.top() + 10.0), Align2::CENTER_CENTER, lbl, theme::sans_md(9.5), theme::faint());
+    }
+    let mut clicked = None;
+    for (r, (rip, rname)) in hosts.iter().enumerate() {
+        let y = rect.top() + header_h + r as f32 * cell_h;
+        let lbl = w::fit_text(painter, rname, &theme::sans(10.0), label_w - 8.0);
+        painter.text(Pos2::new(rect.left(), y + cell_h * 0.5), Align2::LEFT_CENTER, lbl, theme::sans(10.0), theme::dim());
+        for (c, (cip, cname)) in hosts.iter().enumerate() {
+            let x = rect.left() + label_w + c as f32 * cell_w;
+            let cell = Rect::from_min_size(Pos2::new(x + 1.5, y + 1.5), Vec2::new((cell_w - 3.0).max(4.0), (cell_h - 3.0).max(4.0)));
+            if rip == cip {
+                painter.rect_filled(cell, CornerRadius::same(1), theme::alpha(theme::grid(), 120));
+                continue;
+            }
+            if let Some(entry) = lookup.get(&(*rip, *cip)) {
+                let intensity = ((entry.bytes as f32).sqrt() / max_bytes.sqrt()).clamp(0.25, 1.0);
+                let base = if entry.top_port == 23 || entry.top_port == 445 {
+                    theme::warn()
+                } else if intensity > 0.7 {
+                    theme::upload()
+                } else {
+                    theme::download()
+                };
+                let alpha_v = if theme::is_light() { (35.0 + intensity * 85.0) as u8 } else { (40.0 + intensity * 145.0) as u8 };
+                let resp = ui.interact(cell, ui.scope_id().with((id_salt, r, c)), Sense::click());
+                painter.rect_filled(cell, CornerRadius::same(2), theme::alpha(base, alpha_v));
+                painter.rect_stroke(cell, CornerRadius::same(2), Stroke::new(if resp.hovered() { 1.5 } else { 1.0 }, theme::alpha(base, 180)), StrokeKind::Inside);
+                let txt = if entry.top_port > 0 { format!(":{}", entry.top_port) } else { w::human_bytes(entry.bytes) };
+                painter.text(cell.center(), Align2::CENTER_CENTER, w::fit_text(painter, &txt, &theme::data(8.5), cell.width() - 4.0), theme::data(8.5), theme::text());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let tip = format!("{rname} → {cname}\n{} ({} Mbps) · {} flows · {}/{}", w::human_bytes(entry.bytes), w::mbps(entry.rate_mbps), entry.flows, entry.top_proto, entry.top_port);
+                if resp.on_hover_text(tip).clicked() {
+                    clicked = Some((*rip, *cip));
+                }
+            } else {
+                painter.rect_filled(cell, CornerRadius::same(2), theme::alpha(theme::panel2(), 170));
+            }
+        }
+    }
+    clicked
+}
+
+/// Interactive dual-series bandwidth oscilloscope for a single device (down/up Mbps).
+pub fn device_bandwidth_oscilloscope(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    down: &[f32],
+    up: &[f32],
+    now: f64,
+    id_salt: &str,
+) {
+    let n = down.len().max(up.len());
+    if n < 2 {
+        w::empty_state(painter, rect, "Collecting device history…", "");
+        return;
+    }
+    let span = (n.saturating_sub(1)) as f32;
+    let ts: Vec<f64> = (0..n).map(|i| now - (n - 1 - i) as f64).collect();
+    let series = [
+        SeriesInput { label: "Up", color: theme::upload(), values: up, fill_alpha: 36, stroke_width: 1.5 },
+        SeriesInput { label: "Down", color: theme::download(), values: down, fill_alpha: 42, stroke_width: 1.8 },
+    ];
+    multi_series_chart(ui, painter, rect, &ts, &series, "Mbps", span, None, id_salt);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1103,5 +1618,23 @@ mod tests {
         assert_eq!(format_risk_span(10), "−45s");
         assert_eq!(format_risk_span(60), "−4m55s");
         assert_eq!(format_risk_span(61), "−5m");
+    }
+
+    #[test]
+    fn time_window_slicing_and_labels_are_exact() {
+        let samples: Vec<(f64, f32)> = (0..600).map(|i| (1000.0 + i as f64, i as f32)).collect();
+        let now = 1599.0;
+        assert_eq!(slice_window(&samples, now, 0, |s| s.0).len(), 600);
+        assert_eq!(slice_window(&samples, now, 60, |s| s.0).len(), 61);
+        assert_eq!(slice_window(&samples, now, 300, |s| s.0).len(), 301);
+        assert_eq!(slice_window(&samples, now, 600, |s| s.0).len(), 600);
+        assert_eq!(format_time_offset(0.0), "now");
+        assert_eq!(format_time_offset(45.0), "−45s");
+        assert_eq!(format_time_offset(120.0), "−2m");
+        assert_eq!(format_time_offset(150.0), "−2m30s");
+        assert_eq!(format_time_offset(600.0), "−10m");
+        assert_eq!(format_window_span(60.0), "1m");
+        assert_eq!(format_window_span(300.0), "5m");
+        assert_eq!(format_window_span(600.0), "10m");
     }
 }

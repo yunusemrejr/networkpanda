@@ -1403,7 +1403,13 @@ impl Backend for PreviewBackend {
                     None
                 },
                 tls_version: if fd.tls && !fd.scan {
-                    Some("TLS 1.3".to_owned())
+                    if fd.dev == IPC {
+                        Some("TLS 1.0".to_owned())
+                    } else if idx % 3 == 0 {
+                        Some("TLS 1.2".to_owned())
+                    } else {
+                        Some("TLS 1.3".to_owned())
+                    }
                 } else {
                     None
                 },
@@ -1420,6 +1426,28 @@ impl Backend for PreviewBackend {
                     .map(|s| s.owner.to_owned()),
                 service_role: np_core::patterns::identify_service(&peer_label)
                     .map(|s| s.role.to_owned()),
+                tls_cipher: if fd.tls && !fd.scan {
+                    Some(if fd.dev == IPC {
+                        "AES128-CBC-SHA (RSA)".to_owned()
+                    } else if idx % 3 == 0 {
+                        "ECDHE-RSA-AES128-GCM-SHA256".to_owned()
+                    } else {
+                        "TLS_AES_128_GCM_SHA256".to_owned()
+                    })
+                } else {
+                    None
+                },
+                rtt_ms: if fd.proto == "TCP" && !fd.scan {
+                    Some((4.5 + (idx as f32 * 3.7) % 38.0 + if fd.dev == IPC { 22.0 } else { 0.0 }).max(1.2))
+                } else {
+                    None
+                },
+                retransmits: if fd.proto == "TCP" && !fd.scan && (fd.dev == IPC || idx % 5 == 0) {
+                    2 + (idx as u32 % 5)
+                } else {
+                    0
+                },
+                zero_window: if fd.dev == IPC && fd.class == "file-transfer" { 2 } else { 0 },
                 rhythm: if fd.scan {
                     "probe"
                 } else if fd.class == "iot" || (fd.dev == IPC && fd.port == 4444) {
@@ -1570,10 +1598,10 @@ impl Backend for PreviewBackend {
                 })
         });
 
-        // Traffic history built from all flows per sample
-        let mut traffic_history: Vec<TrafficSample> = Vec::with_capacity(120);
-        for i in 0..120 {
-            let t = (sim_t - (119 - i) as f64).max(0.0) as f32;
+        // Traffic history built from all flows per sample (10-minute / 600s window)
+        let mut traffic_history: Vec<TrafficSample> = Vec::with_capacity(600);
+        for i in 0..600 {
+            let t = (sim_t + 600.0 - (599 - i) as f64) as f32;
             let mut down = 0.0f32;
             let mut up = 0.0f32;
             let mut pps_acc = 0.0f32;
@@ -1599,7 +1627,7 @@ impl Backend for PreviewBackend {
             down += 0.35 + 0.10 * (t * 0.8).sin();
             up += 0.12;
             traffic_history.push(TrafficSample {
-                t: now - (119 - i) as f64,
+                t: now - (599 - i) as f64,
                 down_mbps: down,
                 up_mbps: up,
                 pps: pps_acc + 120.0,
@@ -1662,7 +1690,8 @@ impl Backend for PreviewBackend {
             .count();
         let findings_high = findings.iter().filter(|f| f.severity.rank() >= 3).count();
         let findings_total = findings.len();
-        let packets: u64 = 182_450 + (elapsed * 240.0) as u64;
+        let flow_packets_sum: u64 = flows.iter().map(|f| f.packets).sum();
+        let packets: u64 = flow_packets_sum.max(182_450 + (elapsed * 240.0) as u64);
         let dev_bytes_sum: u64 = devices
             .iter()
             .map(|d| d.bytes_down.saturating_add(d.bytes_up))
@@ -1718,10 +1747,10 @@ impl Backend for PreviewBackend {
         };
 
         let frequency_buckets = np_core::patterns::build_frequency_buckets(&flows);
-        let mut class_history: Vec<ClassHistorySample> = Vec::with_capacity(60);
+        let mut class_history: Vec<ClassHistorySample> = Vec::with_capacity(600);
         let top_classes: Vec<&ClassTotal> = class_totals.iter().take(6).collect();
-        for i in 0..60 {
-            let t = now - (59 - i) as f64;
+        for i in 0..600 {
+            let t = now - (599 - i) as f64;
             let phase = sim_t + i as f64 * 0.22;
             let classes = top_classes
                 .iter()
@@ -1756,6 +1785,22 @@ impl Backend for PreviewBackend {
                 rx_errors: 0,
                 tx_errors: 0,
                 visibility_note: "Demo capture (simulated). Live Wi-Fi only observes broadcast/multicast and local-host traffic without monitor mode.".to_owned(),
+                rx_mbps: cur_down,
+                tx_mbps: cur_up,
+                drops_delta: if (sim_t as u64).is_multiple_of(9) { 2 } else { 0 },
+                errors_delta: 0,
+                history: (0..120)
+                    .map(|i| {
+                        let src = traffic_history.get(traffic_history.len().saturating_sub(120) + i);
+                        InterfaceSample {
+                            t: now - (119 - i) as f64,
+                            rx_mbps: src.map(|s| s.down_mbps).unwrap_or(cur_down),
+                            tx_mbps: src.map(|s| s.up_mbps).unwrap_or(cur_up),
+                            drops_delta: if i % 17 == 0 { 1 } else { 0 },
+                            errors_delta: 0,
+                        }
+                    })
+                    .collect(),
             },
             InterfaceStat {
                 name: "eth0".to_owned(),
@@ -1779,6 +1824,11 @@ impl Backend for PreviewBackend {
                 rx_errors: 0,
                 tx_errors: 0,
                 visibility_note: "Link down — no carrier.".to_owned(),
+                rx_mbps: 0.0,
+                tx_mbps: 0.0,
+                drops_delta: 0,
+                errors_delta: 0,
+                history: Vec::new(),
             },
         ];
         let dev_ctxs: Vec<np_core::patterns::DeviceContext> = devices
@@ -1822,6 +1872,8 @@ impl Backend for PreviewBackend {
         }
         drop(tracker);
 
+        let (transport, dns, tls, lan_matrix, ipv6, probes, autonomous) =
+            build_demo_telemetry(now, started, sim_t, elapsed, &devices, &flows, &traffic_history);
         let total_devices = devices.len();
         let total_flows = flows.len();
         Snapshot {
@@ -1863,6 +1915,13 @@ impl Backend for PreviewBackend {
             class_history,
             frequency_buckets,
             interfaces,
+            transport,
+            dns,
+            tls,
+            lan_matrix,
+            ipv6,
+            probes,
+            autonomous,
         }
     }
 
@@ -2116,6 +2175,14 @@ fn build_events(now: f64) -> Vec<EventItem> {
             Some("dns:192.168.140.201"),
         ),
         mk(
+            30.0,
+            "device",
+            "Default SNMP community on HP-LaserJet",
+            Severity::Low,
+            Some(HP),
+            Some("device:192.168.140.95"),
+        ),
+        mk(
             36.0,
             "streaming",
             "LivingRoomTV started streaming netflix.com",
@@ -2166,6 +2233,265 @@ fn build_events(now: f64) -> Vec<EventItem> {
     ]
 }
 
+fn build_demo_telemetry(
+    now: f64,
+    started: f64,
+    sim_t: f64,
+    elapsed: f64,
+    devices: &[Device],
+    flows: &[FlowView],
+    traffic_history: &[TrafficSample],
+) -> (
+    TransportTelemetry,
+    DnsTelemetry,
+    TlsTelemetry,
+    Vec<LanMatrixEntry>,
+    Ipv6Telemetry,
+    ProbeHealth,
+    AutonomousStatus,
+) {
+    let dev_names: HashMap<Ipv4Addr, String> = devices
+        .iter()
+        .map(|d| (d.ip, d.display_name.clone()))
+        .collect();
+    let tcp_bytes: u64 = flows.iter().filter(|f| f.proto == "TCP").map(|f| f.bytes).sum();
+    let udp_bytes: u64 = flows.iter().filter(|f| f.proto == "UDP").map(|f| f.bytes).sum();
+    let v6_bytes = 18_420_000 + (elapsed * 210_000.0) as u64;
+    let total_l4 = (tcp_bytes + udp_bytes + v6_bytes + 420_000).max(1);
+    let l4_protocols = vec![
+        ProtoShare {
+            label: "TCP".to_owned(),
+            packets: 128_400 + (elapsed * 165.0) as u64,
+            bytes: tcp_bytes,
+            share: (tcp_bytes as f64 / total_l4 as f64) as f32,
+        },
+        ProtoShare {
+            label: "UDP".to_owned(),
+            packets: 42_600 + (elapsed * 58.0) as u64,
+            bytes: udp_bytes,
+            share: (udp_bytes as f64 / total_l4 as f64) as f32,
+        },
+        ProtoShare {
+            label: "ICMPv6".to_owned(),
+            packets: 14_280 + (elapsed * 18.0) as u64,
+            bytes: v6_bytes,
+            share: (v6_bytes as f64 / total_l4 as f64) as f32,
+        },
+        ProtoShare {
+            label: "ICMP".to_owned(),
+            packets: 1_170 + (elapsed * 2.0) as u64,
+            bytes: 420_000,
+            share: (420_000.0 / total_l4 as f64) as f32,
+        },
+    ];
+    let mut port_map: HashMap<(u16, String), (u32, u64, f32)> = HashMap::new();
+    let mut dir = DirectionBytes::default();
+    for f in flows {
+        if f.own_scan {
+            continue;
+        }
+        match f.direction.as_str() {
+            "inbound" => dir.inbound += f.bytes,
+            "outbound" => dir.outbound += f.bytes,
+            "lan" => dir.lan += f.bytes,
+            _ => dir.local += f.bytes,
+        }
+        if f.peer_port != 0 {
+            let e = port_map.entry((f.peer_port, f.proto.clone())).or_insert((0, 0, 0.0));
+            e.0 += 1;
+            e.1 += f.bytes;
+            e.2 += f.rate_mbps;
+        }
+    }
+    let mut top_ports: Vec<PortStat> = port_map
+        .into_iter()
+        .map(|((port, proto), (fcount, bytes, rate_mbps))| PortStat {
+            port,
+            service: np_core::telemetry::port_service_name(port).to_owned(),
+            proto,
+            flows: fcount,
+            bytes,
+            rate_mbps,
+        })
+        .collect();
+    top_ports.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+    top_ports.truncate(16);
+
+    let mut t_hist = Vec::with_capacity(600);
+    let mut d_hist = Vec::with_capacity(600);
+    for i in 0..600 {
+        let t = now - (599 - i) as f64;
+        let u = (sim_t + i as f64) * 0.08;
+        let load = traffic_history.get(i).map(|s| s.down_mbps + s.up_mbps).unwrap_or(18.0);
+        let rtt50 = (11.5 + 3.2 * u.sin() as f32 + load * 0.14).max(3.0);
+        let rtt95 = (rtt50 * 2.4 + 9.0 + 5.5 * (u * 1.7).cos().abs() as f32).max(rtt50 + 4.0);
+        let retx = if i % 11 == 0 { 4 } else if i % 4 == 0 { 2 } else { 1 };
+        t_hist.push(TransportSample {
+            t,
+            syn: 6 + ((u * 2.1).sin().abs() * 14.0) as u32,
+            rst: if i % 13 == 0 { 3 } else { (i % 2) as u32 },
+            retransmits: retx,
+            zero_window: if i % 47 == 0 { 1 } else { 0 },
+            rtt_p50_ms: rtt50,
+            rtt_p95_ms: rtt95,
+        });
+        d_hist.push(DnsSample {
+            t,
+            qps: 4.5 + 3.2 * (u * 1.3).sin().abs() as f32 + if i % 19 == 0 { 4.0 } else { 0.0 },
+            nxdomain_rate: if i > 420 { 0.16 + 0.06 * (u * 0.9).sin().abs() as f32 } else { 0.04 },
+            latency_p95_ms: 19.0 + 11.0 * (u * 1.1).cos().abs() as f32,
+        });
+    }
+    let transport = TransportTelemetry {
+        syn_count: 1_840 + (elapsed * 4.0) as u64,
+        syn_ack_count: 1_612 + (elapsed * 3.5) as u64,
+        syn_backlog: 14,
+        retransmits_total: 412 + (elapsed * 0.6) as u64,
+        retransmit_rate: 0.018,
+        rst_count: 89 + (elapsed * 0.2) as u64,
+        rst_rate_per_min: 7.4,
+        zero_window_events: 6,
+        rtt_ms_p50: Some(14.2 + 0.6 * (sim_t * 0.3).sin() as f32),
+        rtt_ms_p95: Some(42.8 + 2.4 * (sim_t * 0.5).cos() as f32),
+        rtt_ms_max: Some(98.4),
+        jitter_ms: Some(3.1),
+        l4_protocols,
+        top_ports,
+        direction_bytes: dir,
+        history: t_hist,
+    };
+
+    let dns = DnsTelemetry {
+        queries_total: 4_820 + (elapsed * 6.0) as u64,
+        responses_total: 4_786 + (elapsed * 6.0) as u64,
+        noerror_count: 4_290 + (elapsed * 5.0) as u64,
+        nxdomain_count: 438 + (elapsed * 0.9) as u64,
+        servfail_count: 42,
+        refused_count: 16,
+        error_rate: 0.103,
+        latency_ms_p50: Some(9.4),
+        latency_ms_p95: Some(28.6),
+        qtypes: vec![
+            NamedCount { label: "A".to_owned(), count: 2_210, share: 0.459 },
+            NamedCount { label: "HTTPS".to_owned(), count: 1_040, share: 0.216 },
+            NamedCount { label: "AAAA".to_owned(), count: 810, share: 0.168 },
+            NamedCount { label: "TXT".to_owned(), count: 432, share: 0.090 },
+            NamedCount { label: "PTR".to_owned(), count: 214, share: 0.044 },
+            NamedCount { label: "SRV".to_owned(), count: 114, share: 0.023 },
+        ],
+        top_domains: vec![
+            DomainStat { domain: "a7f3.tunnel.example".to_owned(), queries: 412, nxdomain: 218, avg_entropy: 4.32, last_seen: now - 1.0, service_owner: Some("Unverified external".to_owned()) },
+            DomainStat { domain: "netflix.com".to_owned(), queries: 348, nxdomain: 0, avg_entropy: 2.84, last_seen: now - 2.0, service_owner: Some("Netflix".to_owned()) },
+            DomainStat { domain: "googlevideo.com".to_owned(), queries: 294, nxdomain: 0, avg_entropy: 3.12, last_seen: now - 1.5, service_owner: Some("Google".to_owned()) },
+            DomainStat { domain: "swscan.apple.com".to_owned(), queries: 186, nxdomain: 0, avg_entropy: 3.21, last_seen: now - 8.0, service_owner: Some("Apple".to_owned()) },
+            DomainStat { domain: "dropzone.example".to_owned(), queries: 164, nxdomain: 14, avg_entropy: 3.45, last_seen: now - 1.0, service_owner: Some("Unverified external".to_owned()) },
+            DomainStat { domain: "cloudflare.net".to_owned(), queries: 152, nxdomain: 0, avg_entropy: 3.05, last_seen: now - 3.0, service_owner: Some("Cloudflare".to_owned()) },
+            DomainStat { domain: "playstation.net".to_owned(), queries: 129, nxdomain: 2, avg_entropy: 3.18, last_seen: now - 4.0, service_owner: Some("Sony".to_owned()) },
+            DomainStat { domain: "iot-cloud.example".to_owned(), queries: 118, nxdomain: 8, avg_entropy: 3.28, last_seen: now - 5.0, service_owner: Some("IoT Cloud".to_owned()) },
+        ],
+        top_clients: vec![
+            DnsClientStat { ip: IPC, device_name: "IPC-001".to_owned(), queries: 742, nxdomain: 248, txt_queries: 412 },
+            DnsClientStat { ip: PC, device_name: "panda-workstation".to_owned(), queries: 680, nxdomain: 24, txt_queries: 8 },
+            DnsClientStat { ip: TV, device_name: "LivingRoomTV".to_owned(), queries: 540, nxdomain: 12, txt_queries: 2 },
+            DnsClientStat { ip: JOE_ASUS, device_name: "joes-asus-laptop".to_owned(), queries: 492, nxdomain: 18, txt_queries: 6 },
+            DnsClientStat { ip: IPHONE, device_name: "iPhone".to_owned(), queries: 415, nxdomain: 9, txt_queries: 4 },
+        ],
+        history: d_hist,
+    };
+
+    let tracker = np_core::telemetry::TelemetryTracker::new();
+    let tls = tracker.build_tls(flows, true);
+    let mut lan_matrix = tracker.build_lan_matrix(flows, &dev_names);
+    if lan_matrix.len() < 4 {
+        for (a, b, bytes, rate, port, proto) in [
+            (PC, NAS, 48_200_000u64, 2.45f32, 445u16, "TCP"),
+            (TV, NAS, 31_400_000, 1.82, 8008, "TCP"),
+            (IPC, NAS, 8_420_000, 0.42, 445, "TCP"),
+            (JOE_ASUS, HP, 2_180_000, 0.14, 9100, "TCP"),
+            (IPC, GW, 1_940_000, 0.19, 53, "UDP"),
+        ] {
+            if !lan_matrix.iter().any(|e| (e.src_ip == a && e.dst_ip == b) || (e.src_ip == b && e.dst_ip == a)) {
+                lan_matrix.push(LanMatrixEntry {
+                    src_name: dev_names.get(&a).cloned().unwrap_or_else(|| a.to_string()),
+                    dst_name: dev_names.get(&b).cloned().unwrap_or_else(|| b.to_string()),
+                    src_ip: a,
+                    dst_ip: b,
+                    bytes,
+                    packets: bytes / 740,
+                    rate_mbps: rate,
+                    flows: 3,
+                    top_port: port,
+                    top_proto: proto.to_owned(),
+                });
+            }
+        }
+    }
+
+    let ipv6 = Ipv6Telemetry {
+        packets: 14_280 + (elapsed * 18.0) as u64,
+        bytes: v6_bytes,
+        active_hosts: 7,
+        active_flows: 6,
+        l4_protocols: vec![
+            ProtoShare { label: "TCP".to_owned(), packets: 8_410, bytes: v6_bytes * 64 / 100, share: 0.64 },
+            ProtoShare { label: "UDP".to_owned(), packets: 4_120, bytes: v6_bytes * 29 / 100, share: 0.29 },
+            ProtoShare { label: "ICMPv6".to_owned(), packets: 1_750, bytes: v6_bytes * 7 / 100, share: 0.07 },
+        ],
+        top_flows: vec![
+            Ipv6FlowView { src: "fd14:80a1::42".to_owned(), dst: "2606:4700:4700::1111".to_owned(), src_port: 51422, dst_port: 443, proto: "UDP".to_owned(), packets: 3_420, bytes: 4_820_000, last_seen: now - 0.5 },
+            Ipv6FlowView { src: "fd14:80a1::23".to_owned(), dst: "2607:f8b0:4005:80b::200e".to_owned(), src_port: 49210, dst_port: 443, proto: "TCP".to_owned(), packets: 4_810, bytes: 6_940_000, last_seen: now - 0.3 },
+            Ipv6FlowView { src: "fd14:80a1::57".to_owned(), dst: "2620:149:a43::10".to_owned(), src_port: 53810, dst_port: 443, proto: "TCP".to_owned(), packets: 2_310, bytes: 3_120_000, last_seen: now - 1.2 },
+            Ipv6FlowView { src: "fe80::56e1:adff:fe41:902a".to_owned(), dst: "fe80::1".to_owned(), src_port: 0, dst_port: 0, proto: "ICMPv6".to_owned(), packets: 980, bytes: 118_000, last_seen: now - 2.0 },
+        ],
+    };
+
+    let probe_hist: Vec<ProbeSample> = (0..60)
+        .map(|i| {
+            let t = now - (59 - i) as f64 * 15.0;
+            let u = (sim_t + i as f64) * 0.25;
+            ProbeSample {
+                t,
+                gateway_rtt_ms: (1.7 + 0.45 * u.sin() as f32).max(0.6),
+                dns_rtt_ms: (6.1 + 1.8 * (u * 1.4).cos().abs() as f32).max(2.0),
+                loss_pct: 0.0,
+            }
+        })
+        .collect();
+    let probes = ProbeHealth {
+        gateway_ip: Some(GW),
+        gateway_reachable: Some(true),
+        gateway_rtt_ms: Some(1.8 + 0.2 * (sim_t * 0.4).sin() as f32),
+        gateway_jitter_ms: Some(0.38),
+        gateway_loss_pct: 0.0,
+        dns_resolvers: vec![ResolverProbe {
+            ip: GW,
+            reachable: true,
+            rtt_ms: Some(6.2),
+            loss_pct: 0.0,
+            last_ok_unix: Some(now - 2.5),
+        }],
+        history: probe_hist,
+    };
+
+    let cycle_rem = 300u64.saturating_sub((elapsed as u64) % 300);
+    let autonomous = AutonomousStatus {
+        enabled: true,
+        capture_backend: "demo".to_owned(),
+        capture_fallback_reason: None,
+        auto_scan_interval_secs: 300,
+        last_scan_unix: now - 142.0,
+        next_scan_in_secs: Some(cycle_rem),
+        probe_interval_secs: 15,
+        last_probe_unix: Some(now - 2.5),
+        watchers_active: 5,
+        baseline_samples: 3,
+        uptime_secs: (now - started).max(0.0),
+    };
+
+    (transport, dns, tls, lan_matrix, ipv6, probes, autonomous)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2176,7 +2502,7 @@ mod tests {
         let snap = backend.snapshot();
         assert!(snap.simulated);
         assert_eq!(snap.devices.len(), 12);
-        assert_eq!(snap.traffic_history.len(), 120);
+        assert_eq!(snap.traffic_history.len(), 600);
         assert!(!snap.flows.is_empty());
         assert!(snap.flows.len() >= 25 && snap.flows.len() <= 45);
         assert!(!snap.findings.is_empty());
@@ -2245,6 +2571,12 @@ mod tests {
             .iter()
             .map(|d| d.bytes_down.saturating_add(d.bytes_up))
             .sum();
+        let flow_pkts: u64 = snap.flows.iter().map(|f| f.packets).sum();
+        assert!(
+            snap.totals.packets >= flow_pkts && flow_pkts > 0,
+            "session packets ({}) must cover summed flow packets ({flow_pkts})",
+            snap.totals.packets
+        );
         assert!(
             snap.totals.bytes_total >= dev_bytes && dev_bytes > 0,
             "session bytes_total ({}) must cover summed device traffic ({dev_bytes})",
@@ -2263,5 +2595,19 @@ mod tests {
         // Every demo pattern starts with a populated rate trend.
         assert!(!snap.patterns.is_empty());
         assert!(snap.patterns.iter().all(|p| p.trend.len() >= 16));
+        // Deep telemetry parity for all Dashboards Studio views.
+        assert_eq!(snap.traffic_history.len(), 600);
+        assert_eq!(snap.class_history.len(), 600);
+        assert_eq!(snap.transport.history.len(), 600);
+        assert_eq!(snap.dns.history.len(), 600);
+        assert!(snap.transport.rtt_ms_p50.is_some());
+        assert!(!snap.transport.top_ports.is_empty());
+        assert!(!snap.dns.top_domains.is_empty());
+        assert!(!snap.tls.versions.is_empty());
+        assert!(!snap.lan_matrix.is_empty());
+        assert!(!snap.ipv6.top_flows.is_empty());
+        assert!(snap.probes.gateway_rtt_ms.is_some());
+        assert!(snap.autonomous.enabled);
+        assert!(snap.interfaces[0].history.len() == 120);
     }
 }

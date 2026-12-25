@@ -74,6 +74,12 @@ fn filter_findings<'a>(snap: &'a Snapshot, state: &UiState) -> Vec<&'a Finding> 
         .into_iter()
         .filter(|f| state.threat_severity.is_none_or(|s| f.severity == s))
         .filter(|f| {
+            state
+                .threat_category
+                .as_deref()
+                .is_none_or(|cat| f.category.eq_ignore_ascii_case(cat))
+        })
+        .filter(|f| {
             if query.is_empty() {
                 return true;
             }
@@ -104,6 +110,33 @@ fn filter_findings<'a>(snap: &'a Snapshot, state: &UiState) -> Vec<&'a Finding> 
         }),
     }
     filtered
+}
+
+fn has_threat_filters(state: &UiState) -> bool {
+    !state.threat_search.trim().is_empty()
+        || state.threat_severity.is_some()
+        || state.threat_category.is_some()
+        || state.show_muted_findings
+        || state.show_resolved_findings
+}
+
+fn available_categories(snap: &Snapshot, state: &UiState) -> Vec<(String, usize)> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let lens = active_lens(state);
+    let iter: Box<dyn Iterator<Item = &Finding> + '_> = match lens {
+        FindingLens::Resolved => Box::new(snap.resolved_findings.iter()),
+        FindingLens::Muted => Box::new(snap.findings.iter().filter(|f| state.finding_muted(&f.id))),
+        FindingLens::Active => Box::new(snap.findings.iter().filter(|f| !state.finding_muted(&f.id))),
+    };
+    for f in iter {
+        if !f.category.trim().is_empty() {
+            *counts.entry(f.category.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+    }
+    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out.truncate(6);
+    out
 }
 
 fn finding_meta_line(f: &Finding, now: f64, is_resolved: bool, compact: bool) -> String {
@@ -281,11 +314,26 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         "title, device, category, evidence…",
         &mut state.focus_threat_search,
     );
+    let mut right_of_search = search_rect.right() + 8.0;
+    if has_threat_filters(state) {
+        let clr_rect = Rect::from_min_size(Pos2::new(right_of_search, area.top() + 2.0), Vec2::new(82.0, 23.0));
+        if clr_rect.right() <= area.right() {
+            if w::clear_filters_button(ui, &painter, clr_rect, "threats_clear_filters") {
+                state.threat_search.clear();
+                state.threat_severity = None;
+                state.threat_category = None;
+                state.show_muted_findings = false;
+                state.show_resolved_findings = false;
+                state.selected_finding = None;
+            }
+            right_of_search = clr_rect.right() + 10.0;
+        }
+    }
     let (active_count, muted_count, resolved_count) = lens_counts(snap, state);
     let summary = format!("{active_count} active · {muted_count} muted · {resolved_count} resolved");
     let summary_font = theme::sans(11.0);
     let sw = w::measure(&painter, &summary, &summary_font);
-    if area.right() - sw > search_rect.right() + 12.0 {
+    if area.right() - sw > right_of_search + 6.0 {
         painter.text(
             Pos2::new(area.right(), area.top() + 7.0),
             Align2::RIGHT_TOP,
@@ -382,8 +430,35 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         state.show_muted_findings = false;
     }
     let lens = active_lens(state);
-
-    let body_top = chips_y + 26.0 + 10.0;
+    let categories = available_categories(snap, state);
+    let mut body_top = chips_y + 26.0 + 10.0;
+    if categories.len() >= 2 {
+        let cat_y = chips_y + 30.0;
+        let mut cx = area.left();
+        let all_lbl = "All categories";
+        let all_w = w::measure(&painter, all_lbl, &theme::sans_md(10.5)) + 16.0;
+        let all_r = Rect::from_min_size(Pos2::new(cx, cat_y), Vec2::new(all_w, 22.0));
+        if w::filter_tab(ui, &painter, all_r, all_lbl, state.threat_category.is_none(), theme::accent(), "th_cat_all") {
+            state.threat_category = None;
+            state.selected_finding = None;
+        }
+        cx = all_r.right() + 6.0;
+        for (cat, cnt) in &categories {
+            let lbl = format!("{} {}", sentence(cat), cnt);
+            let cw = w::measure(&painter, &lbl, &theme::sans_md(10.5)) + 16.0;
+            if cx + cw > area.right() {
+                break;
+            }
+            let cr = Rect::from_min_size(Pos2::new(cx, cat_y), Vec2::new(cw, 22.0));
+            let active = state.threat_category.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(cat));
+            if w::filter_tab(ui, &painter, cr, &lbl, active, theme::info(), &format!("th_cat_{cat}")) {
+                state.threat_category = if active { None } else { Some(cat.clone()) };
+                state.selected_finding = None;
+            }
+            cx = cr.right() + 6.0;
+        }
+        body_top = cat_y + 22.0 + 10.0;
+    }
     let compact = area.width() < 860.0;
     let gap = if compact { 14.0 } else { 24.0 };
     let left_w = if compact {
@@ -1202,5 +1277,20 @@ mod tests {
         assert_eq!(risk_chart_height(300.0, false), Some(74.0));
         assert_eq!(risk_chart_height(300.0, true), Some(56.0));
         assert_eq!(risk_chart_height(60.0, false), None);
+    }
+
+    #[test]
+    fn threat_category_filter_and_active_detection() {
+        let snap = PreviewBackend::new().snapshot();
+        let mut state = UiState::default();
+        assert!(!has_threat_filters(&state));
+        let cats = available_categories(&snap, &state);
+        assert!(!cats.is_empty());
+        let target = cats[0].0.clone();
+        state.threat_category = Some(target.clone());
+        assert!(has_threat_filters(&state));
+        let matched = filter_findings(&snap, &state);
+        assert!(!matched.is_empty());
+        assert!(matched.iter().all(|f| f.category.eq_ignore_ascii_case(&target)));
     }
 }

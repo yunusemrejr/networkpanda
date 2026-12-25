@@ -42,15 +42,16 @@ pub(crate) fn draw_help(ui: &mut Ui, state: &mut UiState) {
             heading(ui, "MOVE");
             row(
                 ui,
-                "1 – 7",
-                "Overview, Devices, Traffic, Threats, Network, Timeline, Patterns",
+                "1 – 8",
+                "Overview, Devices, Traffic, Threats, Network, Timeline, Patterns, Dashboards",
             );
+            row(ui, "D", "Open Dashboards Studio (8 built-in presets + custom boards)");
             row(
                 ui,
                 "Ctrl + K",
-                "Jump to any device, flow, finding, pattern or action",
+                "Omni-search across devices, flows, findings, patterns, dashboards & interfaces",
             );
-            row(ui, "/", "Search the current view");
+            row(ui, "/", "Focus the search bar on the current view");
             row(
                 ui,
                 "Ctrl + / − / 0",

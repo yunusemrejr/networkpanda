@@ -22,6 +22,8 @@ external network dependency.
 
 ![networkpanda patterns](docs/patterns.png)
 
+![networkpanda dashboards](docs/dashboards.png)
+
 ## Design
 
 The console ships with three WCAG AA–verified instrument themes selectable from
@@ -46,13 +48,14 @@ the header, command palette (`Ctrl+K`), or `--theme`:
   header (blink, glance, ear twitch, radar arc), synchronized with
   `assets/logo.svg`, `assets/logo-mark.svg`, `assets/icon-*.png`, and the
   inline mark in exported HTML reports.
-- **Charts & trends**: interactive hover crosshairs with packet-rate & total
-  readouts, P95 envelopes and incident markers on Overview (Down/Up, Stacked
-  Classes, and Packets modes), side-by-side Bandwidth & calibrated 0–100 Risk
-  trajectory charts in Devices, class-mix & direction-split strips plus inline
-  rate bars in Traffic, chronological Event density histogram in Timeline, and
-  interactive cadence trend, clickable rhythm frequency bars, and device ×
-  service heatmap in Patterns.
+- **Charts & trends**: 10-minute rolling telemetry with `1m` / `5m` / `10m` /
+  `All` time-window slicing, interactive hover crosshairs with packet-rate &
+  total readouts, P95 envelopes and incident markers on Overview (Down/Up,
+  Stacked Classes, and Packets modes), side-by-side Bandwidth & calibrated
+  0–100 Risk trajectory charts in Devices, class-mix & direction-split strips
+  plus inline rate bars in Traffic, chronological Event density histogram in
+  Timeline, cadence trend + frequency bars + device × service heatmap in
+  Patterns, and 22 interactive L2–L7 telemetry widgets across Dashboards Studio.
 - **Layout**: every view adapts cleanly from 1440×900 desktop down to the
   800×600 minimum window.
 - **Report**: exported HTML reports share the Obsidian/Alabaster palette
@@ -79,8 +82,10 @@ when no display is available (useful for servers and CI screenshots).
 - Linux x86_64 with a Rust toolchain (edition 2021) and a C/C++ compiler.
 - `dumpcap` with `cap_net_admin,cap_net_raw=eip` for live capture (default
   lookup: `/usr/bin/dumpcap`, override with `NP_DUMPCAP=/path/to/dumpcap`).
-  Without it, networkpanda still runs discovery scans and replay, and falls
-  back to demo mode if live capture cannot start.
+  If `dumpcap` is unavailable, live mode automatically falls back to native
+  Linux `AF_PACKET` sockets, and finally to unprivileged **probe-only** mode
+  (keeping LAN discovery, interface sysfs telemetry, and local gateway/DNS
+  probes running).
 - A display for the GUI (X11 or Wayland). Replay and scans do not need one.
 
 ## Using the console
@@ -94,46 +99,46 @@ when no display is available (useful for servers and CI screenshots).
 | Network | Topology at a glance, scan controls, discovery results and ML engine status. |
 | Timeline | What happened, in order: findings, resolutions, device activity and scans, with an incident brief and risk trajectory. |
 | Patterns | Which devices talk to which services, how often, and what to ask the device owner. |
+| Dashboards | Built-in NOC presets (8 operational domains) and dynamic custom dashboard builder with 22 L2–L7 telemetry widgets. |
 
 ### Working with the console
 
-- **Command palette** (`Ctrl+K`): fuzzy-jump to any device, flow, finding, view
-  or action — scan, cancel scan, pause, export report, copy Markdown brief,
-  mute a finding, show help. Arrow keys move, `Enter` runs, `Esc` closes.
-- **Header controls**: `Pause` freezes the live view for inspection, `Report`
-  writes a self-contained HTML incident report to `~/Downloads` when it exists
-  (otherwise the current directory; override with `NP_REPORT_DIR`), and `?`
-  opens the shortcut sheet. The palette's *Copy incident brief* puts a Markdown
-  summary on the clipboard.
+- **Omni-search & command palette** (`Ctrl+K`): fuzzy-jump to any device, flow,
+  finding, pattern, dashboard preset, view or action — scan, cancel scan, pause,
+  cycle theme, export report, copy Markdown brief, mute a finding, show help.
+- **Header controls**: global `1m` / `5m` / `10m` / `All` time-window selector,
+  `Pause`, `Report` (writes a self-contained HTML incident report with inline
+  SVG charts and L4/DNS/TLS/interface telemetry to `~/Downloads` or `NP_REPORT_DIR`),
+  theme switcher, and `?` shortcut sheet.
+- **Dashboards Studio** (`8` or `D`): 8 built-in NOC presets (*NOC Command*,
+  *Bandwidth*, *TCP / L4*, *DNS & TLS*, *Security*, *LAN & IPv6*, *Interfaces*,
+  *Autonomy*) plus **Customize** mode to add, remove,
+  reorder and resize 22 live telemetry widgets, filter by device, search widgets,
+  and create/clone/rename/delete persisted custom dashboards.
 - **Traffic**: starts sorted by `Rate (Mbps)` descending with inline rate bars,
-  a clickable class-mix strip and download/upload split bar. Click any flow to
-  open the inspector with endpoints, live rate, forward/reverse split, ML class
-  confidence, SNI/HTTP/DNS/TLS/TCP evidence, and *Open device*, *Copy details*,
-  *Close* and *Filter to <class>*.
-- **Devices**: sort by Risk/Traffic/Name/IP, search names/aliases/IPs/vendors,
-  inspect download/upload split, 60s bandwidth oscilloscope and calibrated
-  0–100 risk trajectory, rename any device with a local alias, jump to its
-  flows or its own Timeline, copy its IP, or open its top finding.
-- **Threats**: switch between Active, Muted and Resolved findings, search
-  evidence, filter by severity, inspect the linked device's 0–100 risk
-  trajectory, mute/unmute findings, copy a finding brief, or jump straight to
-  the affected device or related flows.
+  protocol/TLS/problem filters, clickable class-mix & direction-split strips,
+  and a detailed flow inspector with RTT, retransmits, TLS version/cipher, SNI,
+  HTTP/DNS evidence and one-click drilldown.
+- **Devices**: sort by Risk/Traffic/Name/IP, filter by risk, Online status or
+  device type, search names/aliases/IPs/vendors/ports, inspect bandwidth, 0–100
+  risk trajectory, per-device RTT/DNS/TLS/LAN telemetry, rename with a local
+  alias, or jump straight to Traffic, Timeline, or a device-scoped Dashboard.
+- **Threats**: switch between Active, Muted and Resolved findings, filter by
+  severity and category, inspect the linked device's risk trajectory, mute or
+  copy a brief, and jump directly to the affected device or related flows.
 - **Patterns**: search by device, service, host, owner hint or rhythm, filter
-  by rhythm tabs or click bars in the frequency chart, click cells in the
-  device × service heatmap to inspect a pattern's rate trend, and copy a
+  by rhythm or service owner, click frequency bars or heatmap cells, and copy a
   ready-to-send owner check-in note.
-- **Network**: traffic-weighted topology with risk halos, cursor focus and
-  double-click to inspect a device, scan start/cancel, ML engine status and a
-  four-column discovery band.
-- **Timeline**: filter by All / Threats / Devices / Scans / Resolved, scope
-  activity to one device from *Devices → Timeline* (the device bar stays until
-  *Show all devices*), and open the linked finding or device from the incident
-  brief.
+- **Network**: pan/zoom traffic-weighted topology with risk halos, LAN P2P
+  east-west edge overlay, local search, live gateway/DNS probe health, scan
+  start/cancel, ML engine status and interface throughput/drop telemetry.
+- **Timeline**: filter by All / Threats / Devices / Scans / Resolved, search
+  chronological events, scope to one device, and open linked findings.
 
-Keys: `1`–`7` switch views, `S` starts a discovery scan, `Ctrl+K` opens the
-command palette, `/` focuses the current search, `Space` pauses/resumes live
-data, `Ctrl` + `=`/`−`/`0` zooms the interface 80–150% or resets it, `?` opens
-help, `Esc` clears the selected flow, filters or selection.
+Keys: `1`–`8` switch views, `D` opens Dashboards, `S` rescans the LAN, `Ctrl+K`
+opens omni-search, `/` focuses the current search, `Space` pauses/resumes,
+`T` cycles themes, `Ctrl` + `=`/`−`/`0` zooms 80–150%, `?` opens help, `Esc`
+clears overlays or filters.
 
 Device aliases, muted findings and interface zoom are saved locally in
 `${XDG_CONFIG_HOME:-~/.config}/networkpanda/profile.json` (override with
@@ -154,24 +159,25 @@ MODES:
 OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
-    --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
+    --view <NAME|0-7>     Start view: overview, devices, traffic, threats, network, timeline, patterns, dashboards
+    --scan-interval <S>   Autonomous LAN rescan interval in seconds (30-3600, default 300)
+    --theme <NAME>        Theme preset: obsidian, alabaster (light), high-contrast
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
-    --theme <NAME>        Console theme: obsidian, alabaster, high-contrast
     --screenshot <PNG>    Save one frame to PNG and exit
     --delay-ms <MS>       Screenshot settle delay (default 1200)
-    --seconds <N>         Live capture duration for --json headless runs
+    --seconds <N>         Live capture duration for --json/--csv/--report headless runs
     --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
     --csv <FILE>          Write the flow table as CSV and exit (with --demo, --replay or --seconds)
-    --report <HTML>       Write an offline HTML incident report and exit (with --demo, --replay or --seconds)
+    --report <FILE.html>  Write an offline HTML incident report with SVG charts and exit
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help
     -V, --version         Show version
 
 KEYS:
-    1-7 views   S scan network   / search   Ctrl K command palette
-    Space pause live view   Ctrl +/-/0 zoom   ? help
+    1-8 views   S rescan LAN   / search   Ctrl K omni-search   D dashboards
+    Space pause live view   T cycle theme   Ctrl +/-/0 zoom   ? help
     Esc clear flow/filter/selection
 ```
 
@@ -197,8 +203,9 @@ network without needing a display or capture privileges.
 - **Capture** (`c/np_capture.c`): a bounds-checked C11 L2–L7 parser with support
   for Ethernet/SLL/raw link types, classic pcap streams and pcapng files
   (Enhanced/Simple Packet Blocks, per-interface link type and timestamp
-  resolution). Live capture streams `dumpcap -P -w -` into the parser; the
-  analyzer never parses raw bytes itself.
+  resolution). Live capture streams `dumpcap -P -w -` into the parser, falling back to
+  stoppable `AF_PACKET` or unprivileged probe-only mode; the analyzer never
+  parses raw bytes itself.
 - **Flow and risk analysis** (`crates/np-core/src/analyzer.rs`): tracks flows,
   per-device bandwidth buckets, ARP/DNS/HTTP/TLS/SSH evidence, asset guesses
   and exposure. Generates findings for exposed services, port scans, bulk

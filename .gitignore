@@ -3,4 +3,5 @@
 *.pcap
 *.pcapng
 /np-shots/
+/.ogpi/
 .DS_Store

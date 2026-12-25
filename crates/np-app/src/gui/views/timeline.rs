@@ -1,6 +1,7 @@
 //! Timeline: one chronological story of findings, device activity and scans.
 //! Selecting an event opens a brief with lifecycle, risk trend and jump actions.
 
+use crate::gui::views::search_box;
 use crate::gui::{charts, theme, widgets as w, TimelineLens, UiState};
 #[cfg(test)]
 use crate::gui::View;
@@ -11,7 +12,7 @@ use eframe::egui::{
 use np_core::model::{Device, EventItem, Finding, Snapshot};
 use std::net::Ipv4Addr;
 
-fn event_key(ev: &EventItem) -> String {
+pub fn event_key(ev: &EventItem) -> String {
     format!(
         "{}|{}|{}|{}|{}",
         ev.t.to_bits(),
@@ -52,15 +53,56 @@ fn matches_lens(ev: &EventItem, lens: TimelineLens) -> bool {
     }
 }
 
-fn filtered_events(
-    snap: &Snapshot,
+fn has_timeline_filters(state: &UiState) -> bool {
+    !state.timeline_search.trim().is_empty()
+        || state.timeline_lens != TimelineLens::All
+        || state.timeline_device.is_some()
+}
+
+fn matches_search(ev: &EventItem, snap: &Snapshot, state: &UiState, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    if ev.text.to_ascii_lowercase().contains(&q)
+        || ev.kind.to_ascii_lowercase().contains(&q)
+        || ev.severity.label().to_ascii_lowercase().contains(&q)
+    {
+        return true;
+    }
+    if let Some(ref fid) = ev.finding_id {
+        if fid.to_ascii_lowercase().contains(&q) {
+            return true;
+        }
+    }
+    if let Some(ip) = ev.device_ip {
+        if ip.to_string().contains(&q) {
+            return true;
+        }
+        if let Some(d) = snap.devices.iter().find(|d| d.ip == ip) {
+            if state.device_label(d).to_ascii_lowercase().contains(&q) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn filtered_events_search<'a>(
+    snap: &'a Snapshot,
     lens: TimelineLens,
     device: Option<Ipv4Addr>,
-) -> Vec<&EventItem> {
-    let mut events: Vec<&EventItem> = snap
+    state: &UiState,
+    query: &str,
+) -> Vec<&'a EventItem> {
+    let mut events: Vec<&'a EventItem> = snap
         .events
         .iter()
-        .filter(|ev| matches_lens(ev, lens) && matches_device(ev, device))
+        .filter(|ev| {
+            matches_lens(ev, lens)
+                && matches_device(ev, device)
+                && matches_search(ev, snap, state, query)
+        })
         .collect();
     events.sort_by(|a, b| {
         b.t.partial_cmp(&a.t)
@@ -68,6 +110,15 @@ fn filtered_events(
             .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
     });
     events
+}
+
+#[cfg(test)]
+fn filtered_events(
+    snap: &Snapshot,
+    lens: TimelineLens,
+    device: Option<Ipv4Addr>,
+) -> Vec<&EventItem> {
+    filtered_events_search(snap, lens, device, &UiState::default(), "")
 }
 
 fn event_color(ev: &EventItem) -> Color32 {
@@ -170,14 +221,56 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         return;
     }
 
-    // ---- Lens band ----
-    let lens_h = 30.0_f32;
-    let lens_rect = Rect::from_min_size(area.min, Vec2::new(area.width(), lens_h));
+    // ---- Search + Lens band ----
+    let single_row = area.width() >= 960.0;
+    let search_w = if single_row {
+        (area.width() * 0.22).clamp(180.0, 250.0)
+    } else {
+        (area.width() * 0.44).clamp(170.0, 260.0)
+    };
+    let search_rect = Rect::from_min_size(area.min, Vec2::new(search_w, 27.0));
+    let _ = search_box(
+        ui,
+        search_rect,
+        &mut state.timeline_search,
+        "event, device, IP, finding…",
+        &mut state.focus_timeline_search,
+    );
+    let mut next_x = search_rect.right() + 8.0;
+    if has_timeline_filters(state) {
+        let clr = Rect::from_min_size(Pos2::new(next_x, area.top() + 2.0), Vec2::new(82.0, 23.0));
+        if clr.right() <= area.right() {
+            if w::clear_filters_button(ui, &painter, clr, "timeline_clear_filters") {
+                state.timeline_search.clear();
+                state.timeline_lens = TimelineLens::All;
+                state.timeline_device = None;
+                state.selected_event = None;
+            }
+            next_x = clr.right() + 10.0;
+        }
+    }
+    let lens_h = 28.0_f32;
+    let lens_rect = if single_row {
+        Rect::from_min_size(
+            Pos2::new(next_x, area.top()),
+            Vec2::new((area.right() - next_x).max(120.0), lens_h),
+        )
+    } else {
+        Rect::from_min_size(
+            Pos2::new(area.left(), search_rect.bottom() + 6.0),
+            Vec2::new(area.width(), lens_h),
+        )
+    };
     let device_filter = state.timeline_device;
+    let query_snapshot = state.timeline_search.clone();
     let counts = |lens: TimelineLens| -> usize {
         snap.events
             .iter()
-            .filter(|ev| matches_lens(ev, lens) && matches_device(ev, device_filter))
+            .filter(|ev| {
+                matches_lens(ev, lens)
+                    && matches_device(ev, device_filter)
+                    && matches_search(ev, snap, state, &query_snapshot)
+            })
             .count()
     };
     let mut chosen_lens: Option<TimelineLens> = None;
@@ -240,9 +333,19 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     );
     let summary_font = theme::sans(11.0);
     let sw = w::measure(&painter, &summary, &summary_font);
-    if lens_rect.right() - sw - 12.0 > lens_rect.left() + 430.0 {
+    if single_row {
+        if lens_rect.right() - sw - 12.0 > lens_rect.left() + 400.0 {
+            painter.text(
+                Pos2::new(lens_rect.right() - 4.0, lens_rect.center().y),
+                Align2::RIGHT_CENTER,
+                summary,
+                summary_font,
+                theme::faint(),
+            );
+        }
+    } else if area.right() - sw > next_x + 8.0 {
         painter.text(
-            Pos2::new(lens_rect.right() - 4.0, lens_rect.center().y),
+            Pos2::new(area.right() - 4.0, search_rect.center().y),
             Align2::RIGHT_CENTER,
             summary,
             summary_font,
@@ -252,7 +355,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
 
     // ---- Device filter bar (present after "Timeline" from a device) ----
     let mut clear_device_filter = false;
-    let mut cursor_y = area.top() + lens_h + 8.0;
+    let mut cursor_y = lens_rect.bottom() + 8.0;
     if let Some(ip) = device_filter {
         let frect = Rect::from_min_size(Pos2::new(area.left(), cursor_y), Vec2::new(area.width(), 24.0));
         let resp = ui.interact(
@@ -343,7 +446,13 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     }
 
     // ---- Filtered event stream ----
-    let events = filtered_events(snap, state.timeline_lens, state.timeline_device);
+    let events = filtered_events_search(
+        snap,
+        state.timeline_lens,
+        state.timeline_device,
+        state,
+        &state.timeline_search,
+    );
 
     // ---- Chronological event density strip ----
     if area.height() >= 250.0 {
@@ -649,10 +758,12 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 }
                             } else if ev.kind == "scan" && ev.finding_id.is_none() {
                                 if latest_scan_event(snap).map(event_key) == Some(key.clone()) {
+                                    let hc = snap.scan.hosts_found;
+                                    let sc = snap.scan.subnets.len();
                                     format!(
-                                        "{} hosts · {} subnets",
-                                        snap.scan.hosts_found,
-                                        snap.scan.subnets.len()
+                                        "{hc} {} · {sc} {}",
+                                        if hc == 1 { "host" } else { "hosts" },
+                                        if sc == 1 { "subnet" } else { "subnets" },
                                     )
                                 } else {
                                     "Earlier scan".to_owned()
@@ -1254,7 +1365,7 @@ mod tests {
         let scans = count(TimelineLens::Scans);
         let resolved = count(TimelineLens::Resolved);
         assert_eq!(all, snap.events.len());
-        assert_eq!((threats, devices, scans, resolved), (4, 4, 1, 1));
+        assert_eq!((threats, devices, scans, resolved), (5, 4, 1, 1));
         assert_eq!(threats + devices + scans + resolved, all);
         assert!(snap
             .events
@@ -1321,4 +1432,23 @@ mod tests {
         assert_eq!(steady, "steady");
     }
 
+    #[test]
+    fn timeline_search_filters_by_text_and_tracks_active_state() {
+        let snap = PreviewBackend::new().snapshot();
+        let mut state = UiState::default();
+        assert!(!has_timeline_filters(&state));
+        let sample_word = snap.events[0]
+            .text
+            .split_whitespace()
+            .find(|w| w.len() >= 4)
+            .unwrap_or("scan")
+            .to_owned();
+        state.timeline_search = sample_word.clone();
+        assert!(has_timeline_filters(&state));
+        let matched = filtered_events_search(&snap, TimelineLens::All, None, &state, &state.timeline_search);
+        assert!(!matched.is_empty());
+        assert!(matched.len() <= snap.events.len());
+        let none = filtered_events_search(&snap, TimelineLens::All, None, &state, "zzz-no-such-event-token");
+        assert!(none.is_empty());
+    }
 }

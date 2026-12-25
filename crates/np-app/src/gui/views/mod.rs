@@ -1,5 +1,6 @@
 //! Screen views for the networkpanda console.
 
+pub mod dashboards;
 pub mod devices;
 pub mod network;
 pub mod overview;
@@ -51,7 +52,7 @@ pub fn search_box(
         let resp = egui::TextEdit::singleline(text)
             .hint_text(
                 egui::RichText::new(hint)
-                    .color(theme::faint())
+                    .color(theme::dim())
                     .font(theme::sans(12.0)),
             )
             .frame(egui::Frame::NONE)

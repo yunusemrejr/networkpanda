@@ -84,15 +84,19 @@ typedef struct np_packet {
     uint8_t  arp_op;          /* 0 not ARP, 1 request, 2 reply */
     uint8_t  is_broadcast;    /* broadcast MAC or IPv4 255.255.255.255 */
     uint8_t  is_multicast;    /* multicast MAC (01:00:5e:.. / 33:33:..) or IP multicast */
-    uint8_t  dns_is_response; /* 1 if the DNS packet is a response */
-    uint8_t  app_kind;        /* NP_APP_* */
-    uint8_t  _pad[3];
+    uint8_t  dns_is_response;    /* 1 if the DNS packet is a response */
+    uint8_t  app_kind;           /* NP_APP_* */
+    uint8_t  dns_rcode;          /* DNS RCODE (0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, 5 REFUSED) */
+    uint16_t dns_txid;           /* DNS transaction ID (host order) */
+    uint16_t tls_cipher;         /* Selected TLS ServerHello cipher suite, else 0 */
+    uint8_t  tls_handshake_type; /* 0 none, 1 ClientHello, 2 ServerHello */
+    uint8_t  _pad[5];
     char     app_data[128];
     char     app_extra[96];
 } np_packet_t;
 
 /* ABI guard: the Rust mirror in crates/np-core/src/ffi.rs must stay byte-compatible. */
-#define NP_PACKET_BYTES 320
+#define NP_PACKET_BYTES 328
 
 /* Called once per parsed packet. Return 0 to continue, non-zero to stop reading. */
 typedef int (*np_packet_cb)(const np_packet_t *pkt, void *user);
@@ -116,6 +120,14 @@ int64_t np_capture_file(const char *path, np_packet_cb cb, void *user);
  * Returns: packets delivered (>= 0) or negative NP_ERR_*.
  */
 int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user);
+
+/*
+ * Stoppable live AF_PACKET capture: waits with poll() on both the packet
+ * socket and `stop_fd` (when >= 0), returning cleanly as soon as `stop_fd`
+ * becomes readable or closed (0% idle CPU on quiet links).
+ */
+int64_t np_capture_live_afpacket_stoppable(const char *iface, int stop_fd,
+                                           np_packet_cb cb, void *user);
 
 /*
  * Parse a single raw Ethernet frame (no FCS) into `out`. `out` is fully zeroed first.

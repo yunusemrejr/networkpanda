@@ -6,12 +6,16 @@
 use np_core::model::Device;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 pub const UI_ZOOM_MIN_PCT: u16 = 80;
 pub const UI_ZOOM_MAX_PCT: u16 = 150;
 pub const UI_ZOOM_STEP_PCT: u16 = 10;
+pub const MAX_PROFILE_BYTES: u64 = 512 * 1024;
+pub const MAX_CUSTOM_DASHBOARDS: usize = 16;
+pub const MAX_WIDGETS_PER_DASHBOARD: usize = 24;
 
 fn default_ui_zoom_pct() -> u16 {
     100
@@ -19,6 +23,69 @@ fn default_ui_zoom_pct() -> u16 {
 
 fn default_theme() -> String {
     "obsidian".to_owned()
+}
+
+fn default_widget_span() -> u8 {
+    6
+}
+
+fn default_time_window_secs() -> u16 {
+    120
+}
+
+fn default_auto_scan_interval_secs() -> u64 {
+    300
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWidget {
+    pub kind: String,
+    #[serde(default = "default_widget_span")]
+    pub span: u8,
+    #[serde(default)]
+    pub title_override: Option<String>,
+    #[serde(default)]
+    pub device_filter: Option<String>,
+}
+
+impl Default for SavedWidget {
+    fn default() -> Self {
+        Self {
+            kind: "throughput".to_owned(),
+            span: default_widget_span(),
+            title_override: None,
+            device_filter: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SavedDashboard {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub widgets: Vec<SavedWidget>,
+}
+
+impl SavedDashboard {
+    pub fn clamp_bounds(&mut self) {
+        self.id = self.id.trim().chars().take(48).collect();
+        self.title = self.title.trim().chars().take(64).collect();
+        self.subtitle = self.subtitle.trim().chars().take(120).collect();
+        self.widgets.truncate(MAX_WIDGETS_PER_DASHBOARD);
+        for w in &mut self.widgets {
+            w.kind = w.kind.trim().chars().take(48).collect();
+            w.span = w.span.clamp(1, 12);
+            if let Some(ref mut t) = w.title_override {
+                *t = t.trim().chars().take(64).collect();
+                if t.is_empty() {
+                    w.title_override = None;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +98,14 @@ pub struct ProfileData {
     pub ui_zoom_pct: u16,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default)]
+    pub custom_dashboards: Vec<SavedDashboard>,
+    #[serde(default)]
+    pub active_dashboard_id: Option<String>,
+    #[serde(default = "default_time_window_secs")]
+    pub time_window_secs: u16,
+    #[serde(default = "default_auto_scan_interval_secs")]
+    pub auto_scan_interval_secs: u64,
 }
 
 impl Default for ProfileData {
@@ -40,6 +115,10 @@ impl Default for ProfileData {
             muted_findings: BTreeSet::new(),
             ui_zoom_pct: default_ui_zoom_pct(),
             theme: default_theme(),
+            custom_dashboards: Vec::new(),
+            active_dashboard_id: None,
+            time_window_secs: default_time_window_secs(),
+            auto_scan_interval_secs: default_auto_scan_interval_secs(),
         }
     }
 }
@@ -89,15 +168,36 @@ impl Profile {
             path,
             ..Default::default()
         };
-        match std::fs::read_to_string(&profile.path) {
-            Ok(text) => match serde_json::from_str::<ProfileData>(&text) {
-                Ok(data) => profile.data = data,
-                Err(e) => {
-                    profile.load_error = Some(format!(
-                        "could not read saved names/mutes ({e}); using an empty profile"
-                    ));
+        match std::fs::File::open(&profile.path) {
+            Ok(file) => {
+                let mut buf = Vec::new();
+                match file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut buf) {
+                    Ok(n) if n as u64 > MAX_PROFILE_BYTES => {
+                        profile.load_error = Some(format!(
+                            "saved profile exceeds {} KiB limit; using an empty profile",
+                            MAX_PROFILE_BYTES / 1024
+                        ));
+                    }
+                    Ok(_) => match serde_json::from_slice::<ProfileData>(&buf) {
+                        Ok(mut data) => {
+                            data.custom_dashboards.truncate(MAX_CUSTOM_DASHBOARDS);
+                            for d in &mut data.custom_dashboards {
+                                d.clamp_bounds();
+                            }
+                            data.auto_scan_interval_secs = data.auto_scan_interval_secs.clamp(30, 3600);
+                            profile.data = data;
+                        }
+                        Err(e) => {
+                            profile.load_error = Some(format!(
+                                "could not read saved names/mutes ({e}); using an empty profile"
+                            ));
+                        }
+                    },
+                    Err(e) => {
+                        profile.load_error = Some(format!("could not read saved profile ({e})"));
+                    }
                 }
-            },
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 profile.load_error = Some(format!("could not open saved profile ({e})"));
@@ -266,6 +366,98 @@ impl Profile {
         self.save_to(&self.path.clone())
     }
 
+    pub fn custom_dashboards(&self) -> &[SavedDashboard] {
+        &self.data.custom_dashboards
+    }
+
+    pub fn upsert_custom_dashboard(&mut self, mut dash: SavedDashboard) -> bool {
+        dash.clamp_bounds();
+        if dash.id.is_empty() || dash.title.is_empty() {
+            return false;
+        }
+        if let Some(existing) = self.data.custom_dashboards.iter_mut().find(|d| d.id == dash.id) {
+            if *existing == dash {
+                return false;
+            }
+            *existing = dash;
+            self.dirty = true;
+            return true;
+        }
+        if self.data.custom_dashboards.len() >= MAX_CUSTOM_DASHBOARDS {
+            return false;
+        }
+        self.data.custom_dashboards.push(dash);
+        self.dirty = true;
+        true
+    }
+
+    pub fn delete_custom_dashboard(&mut self, id: &str) -> bool {
+        let before = self.data.custom_dashboards.len();
+        self.data.custom_dashboards.retain(|d| d.id != id);
+        let removed = self.data.custom_dashboards.len() != before;
+        if removed {
+            if self.data.active_dashboard_id.as_deref() == Some(id) {
+                self.data.active_dashboard_id = None;
+            }
+            self.dirty = true;
+        }
+        removed
+    }
+
+    pub fn active_dashboard_id(&self) -> Option<&str> {
+        self.data.active_dashboard_id.as_deref()
+    }
+
+    pub fn set_active_dashboard(&mut self, id: Option<String>) -> bool {
+        let next = id.and_then(|s| {
+            let t: String = s.trim().chars().take(48).collect();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        if self.data.active_dashboard_id != next {
+            self.data.active_dashboard_id = next;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn time_window_secs(&self) -> u16 {
+        match self.data.time_window_secs {
+            60 | 120 | 300 | 600 | 0 => self.data.time_window_secs,
+            _ => 300,
+        }
+    }
+
+    pub fn set_time_window_secs(&mut self, secs: u16) -> bool {
+        let norm = match secs {
+            60 | 120 | 300 | 600 | 0 => secs,
+            _ => 300,
+        };
+        if self.data.time_window_secs != norm {
+            self.data.time_window_secs = norm;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn auto_scan_interval_secs(&self) -> u64 {
+        self.data.auto_scan_interval_secs.clamp(30, 3600)
+    }
+
+    pub fn set_auto_scan_interval_secs(&mut self, secs: u64) -> bool {
+        let norm = secs.clamp(30, 3600);
+        if self.data.auto_scan_interval_secs != norm {
+            self.data.auto_scan_interval_secs = norm;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -273,8 +465,16 @@ impl Profile {
             }
         }
         let text = serde_json::to_string_pretty(&self.data).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+        let pid = std::process::id();
+        let fname = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("profile.json");
+        let tmp = path.with_file_name(format!(".{fname}.{pid}.tmp"));
+        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
         self.dirty = false;
         self.load_error = None;
@@ -438,6 +638,81 @@ mod tests {
         let reloaded = Profile::load_from(path.clone());
         assert_eq!(reloaded.theme_name(), "alabaster");
         assert!(reloaded.is_light_theme());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn oversized_profile_is_rejected_without_clobbering() {
+        let path = temp_path("oversized");
+        let blob = vec![b' '; (MAX_PROFILE_BYTES + 64) as usize];
+        std::fs::write(&path, blob).unwrap();
+        let p = Profile::load_from(path.clone());
+        assert!(p.load_error.is_some());
+        assert!(!p.dirty);
+        assert!(p.data.device_names.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn custom_dashboards_crud_bounds_and_settings_roundtrip() {
+        let path = temp_path("dashboards");
+        let mut p = Profile::load_from(path.clone());
+        assert_eq!(p.time_window_secs(), 120);
+        assert_eq!(p.auto_scan_interval_secs(), 300);
+        assert!(p.set_time_window_secs(600));
+        assert_eq!(p.time_window_secs(), 600);
+        assert!(p.set_auto_scan_interval_secs(10));
+        assert_eq!(p.auto_scan_interval_secs(), 30);
+        assert!(p.set_auto_scan_interval_secs(9000));
+        assert_eq!(p.auto_scan_interval_secs(), 3600);
+
+        // Widget cap (24) & span clamp (1..=12)
+        let many_widgets: Vec<SavedWidget> = (0..32)
+            .map(|i| SavedWidget {
+                kind: format!("w{i}"),
+                span: 99,
+                title_override: None,
+                device_filter: None,
+            })
+            .collect();
+        let d0 = SavedDashboard {
+            id: "custom-1".to_owned(),
+            title: "WAN Ops".to_owned(),
+            subtitle: "Edge view".to_owned(),
+            widgets: many_widgets,
+        };
+        assert!(p.upsert_custom_dashboard(d0));
+        assert_eq!(p.custom_dashboards().len(), 1);
+        assert_eq!(p.custom_dashboards()[0].widgets.len(), MAX_WIDGETS_PER_DASHBOARD);
+        assert_eq!(p.custom_dashboards()[0].widgets[0].span, 12);
+        assert!(p.set_active_dashboard(Some("custom-1".to_owned())));
+
+        // Dashboard cap (16)
+        for i in 2..=20 {
+            let ok = p.upsert_custom_dashboard(SavedDashboard {
+                id: format!("custom-{i}"),
+                title: format!("Board {i}"),
+                subtitle: String::new(),
+                widgets: vec![],
+            });
+            if i <= MAX_CUSTOM_DASHBOARDS {
+                assert!(ok);
+            } else {
+                assert!(!ok);
+            }
+        }
+        assert_eq!(p.custom_dashboards().len(), MAX_CUSTOM_DASHBOARDS);
+        assert!(p.save_if_dirty().unwrap().is_ok());
+
+        let mut reloaded = Profile::load_from(path.clone());
+        assert!(reloaded.load_error.is_none());
+        assert_eq!(reloaded.time_window_secs(), 600);
+        assert_eq!(reloaded.auto_scan_interval_secs(), 3600);
+        assert_eq!(reloaded.active_dashboard_id(), Some("custom-1"));
+        assert_eq!(reloaded.custom_dashboards().len(), MAX_CUSTOM_DASHBOARDS);
+        assert!(reloaded.delete_custom_dashboard("custom-1"));
+        assert_eq!(reloaded.active_dashboard_id(), None);
+        assert_eq!(reloaded.custom_dashboards().len(), MAX_CUSTOM_DASHBOARDS - 1);
         let _ = std::fs::remove_file(path);
     }
 }

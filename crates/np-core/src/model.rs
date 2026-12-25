@@ -226,6 +226,10 @@ impl Default for FlowView {
             service_owner: None,
             service_role: None,
             rhythm: String::new(),
+            tls_cipher: None,
+            rtt_ms: None,
+            retransmits: 0,
+            zero_window: 0,
         }
     }
 }
@@ -279,6 +283,18 @@ pub struct FlowView {
     /// Traffic rhythm classification ("periodic", "bursty", "streaming", "interactive", "beacon", "idle").
     #[serde(default)]
     pub rhythm: String,
+    /// Negotiated TLS cipher suite name from ServerHello, when observed.
+    #[serde(default)]
+    pub tls_cipher: Option<String>,
+    /// Estimated TCP handshake RTT in milliseconds, when observed.
+    #[serde(default)]
+    pub rtt_ms: Option<f32>,
+    /// Observed TCP retransmissions on this flow.
+    #[serde(default)]
+    pub retransmits: u32,
+    /// Observed TCP zero-window stalls on this flow.
+    #[serde(default)]
+    pub zero_window: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -465,6 +481,27 @@ pub struct Snapshot {
     /// Read-only host network interfaces and counters.
     #[serde(default)]
     pub interfaces: Vec<InterfaceStat>,
+    /// Deep L4/TCP transport telemetry (RTT, jitter, retransmits, RST, ports, L4 mix).
+    #[serde(default)]
+    pub transport: TransportTelemetry,
+    /// Deep DNS telemetry (latency, RCODEs, qtypes, top domains & clients).
+    #[serde(default)]
+    pub dns: DnsTelemetry,
+    /// Deep TLS & cleartext posture audit.
+    #[serde(default)]
+    pub tls: TlsTelemetry,
+    /// East-west LAN-to-LAN traffic pairs.
+    #[serde(default)]
+    pub lan_matrix: Vec<LanMatrixEntry>,
+    /// IPv6 hosts, protocol breakdown, and top flows.
+    #[serde(default)]
+    pub ipv6: Ipv6Telemetry,
+    /// Local-only active gateway & configured DNS resolver probe health.
+    #[serde(default)]
+    pub probes: ProbeHealth,
+    /// Autonomous operation status (capture backend, scan cadence, watchers).
+    #[serde(default)]
+    pub autonomous: AutonomousStatus,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -553,6 +590,7 @@ pub struct InterfaceStat {
     pub is_wireless: bool,
     pub mac: Option<String>,
     pub ipv4: Vec<String>,
+    #[serde(default)]
     pub ipv6: Vec<String>,
     pub mtu: Option<u32>,
     pub speed_mbps: Option<i32>,
@@ -567,4 +605,241 @@ pub struct InterfaceStat {
     pub rx_errors: u64,
     pub tx_errors: u64,
     pub visibility_note: String,
+    #[serde(default)]
+    pub rx_mbps: f32,
+    #[serde(default)]
+    pub tx_mbps: f32,
+    #[serde(default)]
+    pub drops_delta: u64,
+    #[serde(default)]
+    pub errors_delta: u64,
+    #[serde(default)]
+    pub history: Vec<InterfaceSample>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default)]
+pub struct InterfaceSample {
+    pub t: f64,
+    pub rx_mbps: f32,
+    pub tx_mbps: f32,
+    pub drops_delta: u64,
+    pub errors_delta: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct NamedCount {
+    pub label: String,
+    pub count: u64,
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProtoShare {
+    pub label: String,
+    pub packets: u64,
+    pub bytes: u64,
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct PortStat {
+    pub port: u16,
+    pub service: String,
+    pub proto: String,
+    pub flows: u32,
+    pub bytes: u64,
+    pub rate_mbps: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default)]
+pub struct DirectionBytes {
+    pub inbound: u64,
+    pub outbound: u64,
+    pub lan: u64,
+    pub local: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default)]
+pub struct TransportSample {
+    pub t: f64,
+    pub syn: u32,
+    pub rst: u32,
+    pub retransmits: u32,
+    #[serde(default)]
+    pub zero_window: u32,
+    pub rtt_p50_ms: f32,
+    pub rtt_p95_ms: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct TransportTelemetry {
+    pub syn_count: u64,
+    pub syn_ack_count: u64,
+    pub syn_backlog: u32,
+    pub retransmits_total: u64,
+    pub retransmit_rate: f32,
+    pub rst_count: u64,
+    pub rst_rate_per_min: f32,
+    pub zero_window_events: u64,
+    pub rtt_ms_p50: Option<f32>,
+    pub rtt_ms_p95: Option<f32>,
+    pub rtt_ms_max: Option<f32>,
+    pub jitter_ms: Option<f32>,
+    pub l4_protocols: Vec<ProtoShare>,
+    pub top_ports: Vec<PortStat>,
+    pub direction_bytes: DirectionBytes,
+    pub history: Vec<TransportSample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct DomainStat {
+    pub domain: String,
+    pub queries: u64,
+    pub nxdomain: u64,
+    pub avg_entropy: f32,
+    pub last_seen: f64,
+    pub service_owner: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DnsClientStat {
+    pub ip: Ipv4Addr,
+    pub device_name: String,
+    pub queries: u64,
+    pub nxdomain: u64,
+    pub txt_queries: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default)]
+pub struct DnsSample {
+    pub t: f64,
+    pub qps: f32,
+    pub nxdomain_rate: f32,
+    pub latency_p95_ms: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct DnsTelemetry {
+    pub queries_total: u64,
+    pub responses_total: u64,
+    pub noerror_count: u64,
+    pub nxdomain_count: u64,
+    pub servfail_count: u64,
+    pub refused_count: u64,
+    pub error_rate: f32,
+    pub latency_ms_p50: Option<f32>,
+    pub latency_ms_p95: Option<f32>,
+    pub qtypes: Vec<NamedCount>,
+    pub top_domains: Vec<DomainStat>,
+    pub top_clients: Vec<DnsClientStat>,
+    pub history: Vec<DnsSample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct CipherStat {
+    pub suite: String,
+    /// "strong" | "legacy" | "weak"
+    pub strength: String,
+    pub flows: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct SniStat {
+    pub sni: String,
+    pub service_owner: Option<String>,
+    pub flows: u32,
+    pub bytes: u64,
+    pub tls_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct TlsTelemetry {
+    pub flows_tls: u32,
+    pub flows_cleartext_http: u32,
+    pub unencrypted_ratio: f32,
+    pub versions: Vec<NamedCount>,
+    pub ciphers: Vec<CipherStat>,
+    pub legacy_flows: u32,
+    pub weak_cipher_flows: u32,
+    pub top_snis: Vec<SniStat>,
+    pub visibility_note: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LanMatrixEntry {
+    pub src_ip: Ipv4Addr,
+    pub src_name: String,
+    pub dst_ip: Ipv4Addr,
+    pub dst_name: String,
+    pub bytes: u64,
+    pub packets: u64,
+    pub rate_mbps: f32,
+    pub flows: u32,
+    pub top_port: u16,
+    pub top_proto: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Ipv6FlowView {
+    pub src: String,
+    pub dst: String,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub proto: String,
+    pub packets: u64,
+    pub bytes: u64,
+    pub last_seen: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Ipv6Telemetry {
+    pub packets: u64,
+    pub bytes: u64,
+    pub active_hosts: u32,
+    pub active_flows: u32,
+    pub l4_protocols: Vec<ProtoShare>,
+    pub top_flows: Vec<Ipv6FlowView>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResolverProbe {
+    pub ip: Ipv4Addr,
+    pub reachable: bool,
+    pub rtt_ms: Option<f32>,
+    pub loss_pct: f32,
+    pub last_ok_unix: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default)]
+pub struct ProbeSample {
+    pub t: f64,
+    pub gateway_rtt_ms: f32,
+    pub dns_rtt_ms: f32,
+    pub loss_pct: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProbeHealth {
+    pub gateway_ip: Option<Ipv4Addr>,
+    pub gateway_reachable: Option<bool>,
+    pub gateway_rtt_ms: Option<f32>,
+    pub gateway_jitter_ms: Option<f32>,
+    pub gateway_loss_pct: f32,
+    pub dns_resolvers: Vec<ResolverProbe>,
+    pub history: Vec<ProbeSample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct AutonomousStatus {
+    pub enabled: bool,
+    pub capture_backend: String,
+    pub capture_fallback_reason: Option<String>,
+    pub auto_scan_interval_secs: u64,
+    pub last_scan_unix: f64,
+    pub next_scan_in_secs: Option<u64>,
+    pub probe_interval_secs: u64,
+    pub last_probe_unix: Option<f64>,
+    pub watchers_active: u32,
+    pub baseline_samples: u32,
+    pub uptime_secs: f64,
 }

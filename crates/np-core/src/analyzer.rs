@@ -4,6 +4,7 @@
 use crate::ffi::{self, AnomalyDetector, DeviceObs, FlowFeatures, MlEngine, Packet};
 use crate::model::*;
 use crate::patterns::{self, DeviceContext, PatternTracker};
+use crate::telemetry::{self, TelemetryTracker};
 use crate::scanner::{self, InterfaceInfo, ScanReport};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -487,6 +488,10 @@ struct FlowState {
     dns_name: Option<String>,
     ssh_banner: Option<String>,
     tls_version: u16,
+    tls_cipher: u16,
+    rtt_ms: Option<f32>,
+    retransmits: u32,
+    zero_window: u32,
     dns_qtype: u16,
     dns_queries: u32,
     dns_first_len: u16,
@@ -849,11 +854,39 @@ pub struct Analyzer {
     last_class_sample: f64,
     cached_interfaces: Vec<InterfaceStat>,
     last_iface_poll: f64,
+    telemetry: TelemetryTracker,
 }
 
 impl Analyzer {
     pub fn ml_is_null(&self) -> bool {
         self.ml.is_null()
+    }
+
+    /// Record one local-only gateway & system DNS resolver probe round.
+    pub fn record_probe_round(
+        &mut self,
+        gateway_ip: Option<Ipv4Addr>,
+        gateway_rtt_ms: Option<f32>,
+        resolvers: &[(Ipv4Addr, Option<f32>)],
+    ) {
+        let now = self.clock_now();
+        self.telemetry
+            .record_probe_round(now, gateway_ip, gateway_rtt_ms, resolvers);
+    }
+
+    /// Update autonomous runtime metadata (capture backend, fallback reason, rescan countdown).
+    pub fn update_autonomous_status(
+        &mut self,
+        capture_backend: &str,
+        fallback_reason: Option<String>,
+        auto_scan_interval_secs: u64,
+        next_scan_in_secs: Option<u64>,
+    ) {
+        self.telemetry.autonomous.enabled = true;
+        self.telemetry.autonomous.capture_backend = capture_backend.to_owned();
+        self.telemetry.autonomous.capture_fallback_reason = fallback_reason;
+        self.telemetry.autonomous.auto_scan_interval_secs = auto_scan_interval_secs;
+        self.telemetry.autonomous.next_scan_in_secs = next_scan_in_secs;
     }
 
     pub fn new(ctx: NetworkContext, replay: bool, seed: u32) -> Self {
@@ -912,7 +945,9 @@ impl Analyzer {
             last_class_sample: 0.0,
             cached_interfaces: Vec::new(),
             last_iface_poll: 0.0,
+            telemetry: TelemetryTracker::new(),
         };
+        a.telemetry.autonomous.capture_backend = if replay { "replay" } else { "live" }.to_owned();
         a.seed_initial_devices(now);
         a
     }
@@ -1199,9 +1234,11 @@ impl Analyzer {
             }
         }
 
+        if pkt.l4_proto != 0 {
+            self.telemetry.observe_l4(pkt.l4_proto, wire);
+        }
         if pkt.ip_version == 6 {
-            // IPv6 is parsed but not analysed by the IPv4-only engine; count it
-            // honestly and track native IPv6 flows without IPv4 mapping or ML.
+            // IPv6 is parsed and surfaced in dedicated IPv6 telemetry without IPv4 mapping.
             self.packets_v6 = self.packets_v6.saturating_add(1);
             self.bytes_v6 = self.bytes_v6.saturating_add(wire);
             self.track_ipv6_flow(pkt, ts, wire);
@@ -1290,6 +1327,10 @@ impl Analyzer {
                 dns_name: None,
                 ssh_banner: None,
                 tls_version: 0,
+                tls_cipher: 0,
+                rtt_ms: None,
+                retransmits: 0,
+                zero_window: 0,
                 dns_qtype: 0,
                 dns_queries: 0,
                 dns_first_len: 0,
@@ -1316,6 +1357,8 @@ impl Analyzer {
         }
 
         let device_ip = self.flows.get(&key).map(|f| f.device_ip).unwrap_or(src);
+        let flow_is_own_scan = self.flows.get(&key).map(|f| f.own_scan).unwrap_or(false);
+        let thit = self.telemetry.observe_ipv4_packet(pkt, src, dst, ts, flow_is_own_scan);
 
         let classify_now = {
             let Some(flow) = self.flows.get_mut(&key) else {
@@ -1393,14 +1436,32 @@ impl Analyzer {
                     break;
                 }
             }
+            if let Some(rtt) = thit.rtt_ms {
+                if flow.rtt_ms.is_none() {
+                    flow.rtt_ms = Some(rtt);
+                }
+            }
+            if thit.retransmitted {
+                flow.retransmits = flow.retransmits.saturating_add(1);
+            }
+            if thit.zero_window {
+                flow.zero_window = flow.zero_window.saturating_add(1);
+            }
+            if pkt.tls_version != 0
+                && (pkt.tls_handshake_type == 2
+                    || (flow.tls_cipher == 0
+                        && (flow.tls_version == 0 || pkt.tls_version > flow.tls_version)))
+            {
+                flow.tls_version = pkt.tls_version;
+            }
+            if pkt.tls_cipher != 0 {
+                flow.tls_cipher = pkt.tls_cipher;
+            }
             // Application-layer metadata.
             match pkt.app_kind {
                 ffi::NP_APP_TLS_SNI => {
                     if !pkt.app_data.is_empty() {
                         flow.sni_host = Some(trim_str(&pkt.app_data));
-                    }
-                    if pkt.tls_version != 0 {
-                        flow.tls_version = pkt.tls_version;
                     }
                 }
                 ffi::NP_APP_HTTP_HOST => {
@@ -1715,7 +1776,8 @@ impl Analyzer {
             self.ipv6_age.remove(&age);
             self.ipv6_age_of.remove(&age.key);
         }
-        let bucket_cutoff = now.floor() as i64 - 130;
+        self.telemetry.prune(now);
+        let bucket_cutoff = now.floor() as i64 - 615;
         while let Some((&sec, _)) = self.global_buckets.iter().next() {
             if sec < bucket_cutoff {
                 self.global_buckets.remove(&sec);
@@ -2500,6 +2562,20 @@ impl Analyzer {
         }
 
         drop(by_device);
+        let dev_names_for_drift: HashMap<Ipv4Addr, String> = self
+            .devices
+            .iter()
+            .map(|(&ip, d)| {
+                (
+                    ip,
+                    d.hostname
+                        .clone()
+                        .or_else(|| d.vendor.clone())
+                        .unwrap_or_else(|| ip.to_string()),
+                )
+            })
+            .collect();
+        cand.extend(self.telemetry.autonomous_findings(now, &dev_names_for_drift));
         // Merge with existing findings, keeping a short grace period for resolved ones.
         let mut merged: HashMap<String, Finding> = HashMap::new();
         type FindingEvent = (
@@ -2802,6 +2878,13 @@ impl Analyzer {
             last_error: None,
             state: "done".to_owned(),
         };
+        let baseline_hosts: Vec<(Ipv4Addr, Vec<u16>)> = report
+            .hosts
+            .iter()
+            .map(|h| (h.ip, h.open_ports.clone()))
+            .collect();
+        self.telemetry.observe_scan_baseline(now, &baseline_hosts);
+        self.telemetry.autonomous.last_scan_unix = now;
         let n = report.hosts.len();
         self.finish_own_scan(now);
         self.push_event(
@@ -2817,6 +2900,64 @@ impl Analyzer {
     // Snapshot construction
     // -----------------------------------------------------------------------
 
+    fn build_ipv6_telemetry(&self) -> Ipv6Telemetry {
+        let mut hosts: HashSet<[u8; 16]> = HashSet::new();
+        let mut proto_map: HashMap<u8, (u64, u64)> = HashMap::new();
+        let mut flows: Vec<Ipv6FlowView> = Vec::with_capacity(self.ipv6_flows.len());
+        for (k, c) in &self.ipv6_flows {
+            hosts.insert(k.a.to_be_bytes());
+            hosts.insert(k.b.to_be_bytes());
+            let p = proto_map.entry(k.proto).or_insert((0, 0));
+            p.0 = p.0.saturating_add(c.packets);
+            p.1 = p.1.saturating_add(c.bytes);
+            flows.push(Ipv6FlowView {
+                src: std::net::Ipv6Addr::from(k.a.to_be_bytes()).to_string(),
+                dst: std::net::Ipv6Addr::from(k.b.to_be_bytes()).to_string(),
+                src_port: k.a_port,
+                dst_port: k.b_port,
+                proto: match k.proto {
+                    6 => "TCP",
+                    17 => "UDP",
+                    58 => "ICMPv6",
+                    132 => "SCTP",
+                    _ => "Other",
+                }
+                .to_owned(),
+                packets: c.packets,
+                bytes: c.bytes,
+                last_seen: c.last_ts,
+            });
+        }
+        flows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.src.cmp(&b.src)));
+        flows.truncate(24);
+        let total_b = proto_map.values().map(|(_, b)| *b).sum::<u64>().max(1);
+        let mut l4_protocols: Vec<ProtoShare> = proto_map
+            .into_iter()
+            .map(|(proto, (packets, bytes))| ProtoShare {
+                label: match proto {
+                    6 => "TCP",
+                    17 => "UDP",
+                    58 => "ICMPv6",
+                    132 => "SCTP",
+                    _ => "Other",
+                }
+                .to_owned(),
+                packets,
+                bytes,
+                share: (bytes as f64 / total_b as f64) as f32,
+            })
+            .collect();
+        l4_protocols.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+        Ipv6Telemetry {
+            packets: self.packets_v6,
+            bytes: self.bytes_v6,
+            active_hosts: hosts.len() as u32,
+            active_flows: self.ipv6_flows.len() as u32,
+            l4_protocols,
+            top_flows: flows,
+        }
+    }
+
     pub fn snapshot(&mut self) -> Snapshot {
         let now = self.clock_now();
         if self.last_finding_update == 0.0 || now - self.last_finding_update >= 0.5 {
@@ -2824,11 +2965,11 @@ impl Analyzer {
             self.recompute_findings(now);
         }
 
-        // Global rate and history.
-        let mut traffic_history = Vec::with_capacity(120);
+        // Global rate and history (10-minute / 600s rolling window).
+        let mut traffic_history = Vec::with_capacity(telemetry::MAX_HISTORY_SECS);
         let cur = now.floor() as i64;
-        for i in 0..120 {
-            let sec = cur - (119 - i) as i64;
+        for i in 0..telemetry::MAX_HISTORY_SECS {
+            let sec = cur - (telemetry::MAX_HISTORY_SECS as i64 - 1 - i as i64);
             let b = self.global_buckets.get(&sec);
             traffic_history.push(TrafficSample {
                 t: sec as f64,
@@ -2922,6 +3063,14 @@ impl Analyzer {
                 service_owner: svc.map(|s| s.owner.to_owned()),
                 service_role: svc.map(|s| s.role.to_owned()),
                 rhythm: rhythm.to_owned(),
+                tls_cipher: if f.tls_cipher != 0 {
+                    Some(telemetry::cipher_name_and_strength(f.tls_cipher).0.to_owned())
+                } else {
+                    None
+                },
+                rtt_ms: f.rtt_ms,
+                retransmits: f.retransmits,
+                zero_window: f.zero_window,
             };
             flow_rows.push(FlowRow {
                 view,
@@ -3254,7 +3403,9 @@ impl Analyzer {
         }
 
         if self.last_iface_poll == 0.0 || now - self.last_iface_poll >= 2.0 {
-            self.cached_interfaces = scanner::list_interface_stats();
+            let mut fresh_ifaces = scanner::list_interface_stats();
+            self.telemetry.enrich_interfaces(now, &mut fresh_ifaces);
+            self.cached_interfaces = fresh_ifaces;
             self.last_iface_poll = now;
         }
         // Fill per-device dominant rhythm from active flows.
@@ -3278,7 +3429,7 @@ impl Analyzer {
                 .map(|c| (c.label.clone(), c.rate_mbps))
                 .collect();
             self.class_history.push_back(ClassHistorySample { t: now, classes });
-            while self.class_history.len() > 120 {
+            while self.class_history.len() > telemetry::MAX_HISTORY_SECS {
                 self.class_history.pop_front();
             }
         }
@@ -3304,6 +3455,14 @@ impl Analyzer {
 
         let device_count = devices.len();
         let _ = (flow_rows.len(), max_flows, self.seed);
+        let transport = self.telemetry.build_transport(now, &flows);
+        let dns = self.telemetry.build_dns(now, &dev_names);
+        let tls = self.telemetry.build_tls(&flows, false);
+        let lan_matrix = self.telemetry.build_lan_matrix(&flows, &dev_names);
+        let ipv6 = self.build_ipv6_telemetry();
+        let probes = self.telemetry.probes.clone();
+        let mut autonomous = self.telemetry.autonomous.clone();
+        autonomous.uptime_secs = (now - self.started).max(0.0);
 
         Snapshot {
             now,
@@ -3348,6 +3507,13 @@ impl Analyzer {
             class_history: self.class_history.iter().cloned().collect(),
             frequency_buckets,
             interfaces: self.cached_interfaces.clone(),
+            transport,
+            dns,
+            tls,
+            lan_matrix,
+            ipv6,
+            probes,
+            autonomous,
         }
     }
 }

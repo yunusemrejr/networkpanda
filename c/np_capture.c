@@ -45,17 +45,22 @@ _Static_assert(sizeof(np_packet_t) == NP_PACKET_BYTES,
 #define NP_PKT_OFF_is_multicast 90
 #define NP_PKT_OFF_dns_is_response 91
 #define NP_PKT_OFF_app_kind 92
-#define NP_PKT_OFF__pad 93
-#define NP_PKT_OFF_app_data 96
-#define NP_PKT_OFF_app_extra 224
+#define NP_PKT_OFF_dns_rcode 93
+#define NP_PKT_OFF_dns_txid 94
+#define NP_PKT_OFF_tls_cipher 96
+#define NP_PKT_OFF_tls_handshake_type 98
+#define NP_PKT_OFF__pad 99
+#define NP_PKT_OFF_app_data 104
+#define NP_PKT_OFF_app_extra 232
 NP_PKT_OFF(ts_ns); NP_PKT_OFF(caplen); NP_PKT_OFF(wirelen); NP_PKT_OFF(payload_len);
 NP_PKT_OFF(tcp_seq); NP_PKT_OFF(tcp_ack); NP_PKT_OFF(src_port); NP_PKT_OFF(dst_port);
 NP_PKT_OFF(eth_type); NP_PKT_OFF(tcp_window); NP_PKT_OFF(tls_version); NP_PKT_OFF(dns_qtype);
 NP_PKT_OFF(ip_version); NP_PKT_OFF(l4_proto); NP_PKT_OFF(tcp_flags); NP_PKT_OFF(ttl);
 NP_PKT_OFF(src_mac); NP_PKT_OFF(dst_mac); NP_PKT_OFF(src_ip); NP_PKT_OFF(dst_ip);
 NP_PKT_OFF(arp_op); NP_PKT_OFF(is_broadcast); NP_PKT_OFF(is_multicast);
-NP_PKT_OFF(dns_is_response); NP_PKT_OFF(app_kind); NP_PKT_OFF(_pad);
-NP_PKT_OFF(app_data); NP_PKT_OFF(app_extra);
+NP_PKT_OFF(dns_is_response); NP_PKT_OFF(app_kind); NP_PKT_OFF(dns_rcode);
+NP_PKT_OFF(dns_txid); NP_PKT_OFF(tls_cipher); NP_PKT_OFF(tls_handshake_type);
+NP_PKT_OFF(_pad); NP_PKT_OFF(app_data); NP_PKT_OFF(app_extra);
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -64,6 +69,7 @@ NP_PKT_OFF(app_data); NP_PKT_OFF(app_extra);
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -371,10 +377,13 @@ static void np_parse_dns(np_packet_t *out, uint8_t l4, const uint8_t *p,
     }
     if (dn < 12)
         return;
+    out->dns_txid = np_be16(d);
     flags = np_be16(d + 2);
     qr = (flags & 0x8000) != 0;
-    if (qr)
+    if (qr) {
         out->dns_is_response = 1;
+        out->dns_rcode = (uint8_t)(flags & 0x000fu);
+    }
     qd = np_be16(d + 4);
     if (qd < 1)
         return;
@@ -384,10 +393,10 @@ static void np_parse_dns(np_packet_t *out, uint8_t l4, const uint8_t *p,
         return;
     qtype = np_be16(d + next);
     out->dns_qtype = qtype;
+    np_copy_str(out->app_data, NP_STR_HOST, name);
     if (qr)
         return;
     out->app_kind = NP_APP_DNS_QUERY;
-    np_copy_str(out->app_data, NP_STR_HOST, name);
 }
 
 static void np_parse_mdns(np_packet_t *out, const uint8_t *p, uint32_t n)
@@ -552,9 +561,20 @@ static int np_parse_ssh(np_packet_t *out, const uint8_t *p, uint32_t n)
     return 1;
 }
 
+static int np_tls_is_grease(uint16_t v)
+{
+    return (v & 0x0f0fu) == 0x0a0au && ((v >> 8) == (v & 0xffu));
+}
+
 static int np_parse_tls(np_packet_t *out, const uint8_t *p, uint32_t n)
 {
     uint32_t rlen, rec_end, hs_len, hs_end, q, exend;
+    uint8_t htype;
+    uint16_t ver;
+    uint16_t cipher = 0;
+    char sni_tmp[128];
+    int found_sni = 0;
+    sni_tmp[0] = '\0';
 
     if (n < 5)
         return 0;
@@ -568,7 +588,8 @@ static int np_parse_tls(np_packet_t *out, const uint8_t *p, uint32_t n)
     rec_end = 5 + rlen;
     if (rlen < 4)
         return 0;
-    if (p[5] != 0x01)
+    htype = p[5];
+    if (htype != 0x01 && htype != 0x02)
         return 0;
     hs_len = ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 8) | p[8];
     hs_end = 9 + hs_len;
@@ -577,7 +598,7 @@ static int np_parse_tls(np_packet_t *out, const uint8_t *p, uint32_t n)
     if (hs_end < 43)
         return 0;
 
-    out->tls_version = np_be16(p + 9);
+    ver = np_be16(p + 9);
     q = 43;
     /* session id */
     if (q + 1 > hs_end)
@@ -589,67 +610,99 @@ static int np_parse_tls(np_packet_t *out, const uint8_t *p, uint32_t n)
             return 0;
         q += sid;
     }
-    /* cipher suites */
-    if (q + 2 > hs_end)
-        return 0;
-    {
-        uint16_t cs = np_be16(p + q);
-        q += 2;
-        if (q + cs > hs_end)
+    if (htype == 0x01) {
+        /* ClientHello: cipher suites list + compression methods list */
+        if (q + 2 > hs_end)
             return 0;
-        q += cs;
-    }
-    /* compression methods */
-    if (q + 1 > hs_end)
-        return 0;
-    {
-        uint8_t cm = p[q];
-        q += 1;
-        if (q + cm > hs_end)
+        {
+            uint16_t cs = np_be16(p + q);
+            q += 2;
+            if (q + cs > hs_end)
+                return 0;
+            q += cs;
+        }
+        if (q + 1 > hs_end)
             return 0;
-        q += cm;
+        {
+            uint8_t cm = p[q];
+            q += 1;
+            if (q + cm > hs_end)
+                return 0;
+            q += cm;
+        }
+    } else {
+        /* ServerHello: single selected cipher suite + compression method */
+        if (q + 3 > hs_end)
+            return 0;
+        cipher = np_be16(p + q);
+        q += 3;
     }
-    if (q + 2 > hs_end)
-        return 0;
-    {
+    if (q + 2 <= hs_end) {
         uint16_t ext_total = np_be16(p + q);
         q += 2;
         if (q + ext_total > hs_end)
             return 0;
         exend = q + ext_total;
-    }
-    while (q + 4 <= exend) {
-        uint16_t etype = np_be16(p + q);
-        uint16_t elen = np_be16(p + q + 2);
-        q += 4;
-        if (q + elen > exend)
-            return 0;
-        if (etype == 0) {
-            if (elen >= 5) {
-                uint16_t list_len = np_be16(p + q);
-                if ((uint32_t)list_len + 2 <= elen) {
-                    uint32_t r = q + 2;
-                    uint32_t rend = r + list_len;
-                    while (r + 3 <= rend) {
-                        uint8_t nt = p[r];
-                        uint16_t nl = np_be16(p + r + 1);
-                        r += 3;
-                        if (r + nl > rend)
-                            break;
-                        if (nt == 0 && nl > 0) {
-                            np_copy_lower(out->app_data, NP_STR_HOST,
-                                          p + r, nl);
-                            out->app_kind = NP_APP_TLS_SNI;
-                            return 1;
+        while (q + 4 <= exend) {
+            uint16_t etype = np_be16(p + q);
+            uint16_t elen = np_be16(p + q + 2);
+            q += 4;
+            if (q + elen > exend)
+                return 0;
+            if (htype == 0x01 && etype == 0 && !found_sni) {
+                if (elen >= 5) {
+                    uint16_t list_len = np_be16(p + q);
+                    if ((uint32_t)list_len + 2 <= elen) {
+                        uint32_t r = q + 2;
+                        uint32_t rend = r + list_len;
+                        while (r + 3 <= rend) {
+                            uint8_t nt = p[r];
+                            uint16_t nl = np_be16(p + r + 1);
+                            r += 3;
+                            if (r + nl > rend)
+                                break;
+                            if (nt == 0 && nl > 0) {
+                                np_copy_lower(sni_tmp, sizeof(sni_tmp),
+                                              p + r, nl);
+                                found_sni = 1;
+                                break;
+                            }
+                            r += nl;
                         }
-                        r += nl;
                     }
                 }
+            } else if (etype == 0x002bu) {
+                /* TLS supported_versions extension (RFC 8446) */
+                if (htype == 0x01 && elen >= 3) {
+                    uint8_t vlen = p[q];
+                    if ((uint32_t)vlen + 1u <= elen && (vlen & 1u) == 0u) {
+                        uint16_t best = 0;
+                        uint32_t vi;
+                        for (vi = 0; vi + 2u <= vlen; vi += 2u) {
+                            uint16_t v = np_be16(p + q + 1 + vi);
+                            if (!np_tls_is_grease(v) && v >= 0x0300u && v <= 0x0304u && v > best)
+                                best = v;
+                        }
+                        if (best != 0)
+                            ver = best;
+                    }
+                } else if (htype == 0x02 && elen == 2) {
+                    uint16_t v = np_be16(p + q);
+                    if (!np_tls_is_grease(v) && v >= 0x0300u && v <= 0x0304u)
+                        ver = v;
+                }
             }
+            q += elen;
         }
-        q += elen;
     }
-    return 0;
+    if (found_sni) {
+        np_copy_str(out->app_data, NP_STR_HOST, sni_tmp);
+        out->app_kind = NP_APP_TLS_SNI;
+    }
+    out->tls_version = ver;
+    out->tls_cipher = cipher;
+    out->tls_handshake_type = htype;
+    return 1;
 }
 
 static int np_parse_http_request(np_packet_t *out, const uint8_t *p, uint32_t n)
@@ -1491,19 +1544,20 @@ int64_t np_capture_file(const char *path, np_packet_cb cb, void *user)
 /* Live AF_PACKET capture                                                    */
 /* ------------------------------------------------------------------------- */
 
-int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
+int64_t np_capture_live_afpacket_stoppable(const char *iface, int stop_fd,
+                                           np_packet_cb cb, void *user)
 {
     int fd;
     unsigned int ifindex;
     struct sockaddr_ll sll;
-    uint8_t buf[262144];
+    uint8_t *buf;
     ssize_t wire_full = 0;
     int64_t delivered = 0;
 
     if (!cb || !iface)
         return NP_ERR_IFACE;
 
-    fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
     if (fd < 0) {
         if (errno == EPERM || errno == EACCES)
             return NP_ERR_PERM;
@@ -1528,12 +1582,56 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
         return NP_ERR_READ;
     }
 
+    buf = malloc(NP_MAX_PCAP_RECORD);
+    if (!buf) {
+        close(fd);
+        return NP_ERR_NOMEM;
+    }
+
     for (;;) {
         ssize_t n;
         struct timespec ts;
         uint64_t ts_ns;
         np_packet_t pkt;
         int pr;
+        struct pollfd pfds[2];
+        nfds_t nfds = 1;
+        int timeout_ms = 250;
+        int ready;
+
+        pfds[0].fd = fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        if (stop_fd >= 0) {
+            pfds[1].fd = stop_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+            timeout_ms = -1;
+        }
+        ready = poll(pfds, nfds, timeout_ms);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            free(buf);
+            close(fd);
+            return NP_ERR_READ;
+        }
+        if (ready == 0)
+            continue;
+        if (stop_fd >= 0 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+        {
+            free(buf);
+            close(fd);
+            return delivered;
+        }
+        if (pfds[0].revents & (POLLERR | POLLNVAL)) {
+            free(buf);
+            close(fd);
+            return NP_ERR_READ;
+        }
+        if (!(pfds[0].revents & POLLIN))
+            continue;
 
         {
             struct iovec iov;
@@ -1541,13 +1639,14 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
             ssize_t orig;
             memset(&msg, 0, sizeof(msg));
             iov.iov_base = buf;
-            iov.iov_len = sizeof(buf);
+            iov.iov_len = NP_MAX_PCAP_RECORD;
             msg.msg_iov = &iov;
             msg.msg_iovlen = 1;
-            n = recvmsg(fd, &msg, MSG_TRUNC);
+            n = recvmsg(fd, &msg, MSG_TRUNC | MSG_DONTWAIT);
             if (n < 0) {
-                if (errno == EINTR)
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                     continue;
+                free(buf);
                 close(fd);
                 return NP_ERR_READ;
             }
@@ -1556,8 +1655,8 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
             /* With MSG_TRUNC the return value is the full frame length; the
              * copy is bounded by the buffer. Parse only what was copied. */
             orig = n;
-            if (orig > (ssize_t)sizeof(buf))
-                n = (ssize_t)sizeof(buf);
+            if (orig > (ssize_t)NP_MAX_PCAP_RECORD)
+                n = (ssize_t)NP_MAX_PCAP_RECORD;
             else
                 n = orig;
             wire_full = orig;
@@ -1571,11 +1670,19 @@ int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
         if (pr <= 0)
             continue;
         pkt.caplen = (uint32_t)n;
-        pkt.wirelen = (uint32_t)wire_full;
+        pkt.wirelen = (uint64_t)wire_full > (uint64_t)UINT32_MAX
+                          ? UINT32_MAX
+                          : (uint32_t)wire_full;
         delivered++;
         if (cb(&pkt, user) != 0) {
+            free(buf);
             close(fd);
             return delivered;
         }
     }
+}
+
+int64_t np_capture_live_afpacket(const char *iface, np_packet_cb cb, void *user)
+{
+    return np_capture_live_afpacket_stoppable(iface, -1, cb, user);
 }

@@ -46,15 +46,45 @@ fn matches_rhythm(pat: &NetworkPattern, rhythm: Option<&str>) -> bool {
     }
 }
 
-fn filtered_ranked_indices(
+fn matches_owner(pat: &NetworkPattern, owner: Option<&str>) -> bool {
+    match owner {
+        None => true,
+        Some(o) => pat.service_owner.eq_ignore_ascii_case(o),
+    }
+}
+
+fn has_pattern_filters(state: &UiState) -> bool {
+    !state.pattern_search.trim().is_empty()
+        || state.pattern_rhythm.is_some()
+        || state.pattern_owner_filter.is_some()
+}
+
+fn available_owners(patterns: &[NetworkPattern], indices: &[usize]) -> Vec<(String, usize)> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for &i in indices {
+        let owner = patterns[i].service_owner.trim();
+        if !owner.is_empty() {
+            *counts.entry(owner.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out.truncate(6);
+    out
+}
+
+fn filtered_ranked_indices_scoped(
     patterns: &[NetworkPattern],
     query: &str,
     rhythm: Option<&str>,
+    owner: Option<&str>,
 ) -> Vec<usize> {
     let mut order: Vec<usize> = patterns
         .iter()
         .enumerate()
-        .filter(|(_, p)| matches_search(p, query) && matches_rhythm(p, rhythm))
+        .filter(|(_, p)| {
+            matches_search(p, query) && matches_rhythm(p, rhythm) && matches_owner(p, owner)
+        })
         .map(|(i, _)| i)
         .collect();
     order.sort_by(|&a, &b| {
@@ -73,6 +103,15 @@ fn filtered_ranked_indices(
             .then_with(|| pa.id.cmp(&pb.id))
     });
     order
+}
+
+#[cfg(test)]
+fn filtered_ranked_indices(
+    patterns: &[NetworkPattern],
+    query: &str,
+    rhythm: Option<&str>,
+) -> Vec<usize> {
+    filtered_ranked_indices_scoped(patterns, query, rhythm, None)
 }
 
 fn toggle_rhythm_filter(current: &mut Option<String>, clicked: &str) {
@@ -110,10 +149,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         .collect();
     let filter_bottom = draw_filter_band(ui, area, snap, state, &search_matched, compact);
 
-    let order = filtered_ranked_indices(
+    let order = filtered_ranked_indices_scoped(
         &snap.patterns,
         &state.pattern_search,
         state.pattern_rhythm.as_deref(),
+        state.pattern_owner_filter.as_deref(),
     );
 
     if state.selected_pattern.is_none() {
@@ -188,7 +228,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
     let fh = w::panel_with_header(
         &p,
         freq_rect,
-        "Flow rhythm distribution",
+        "Flow rhythm distribution (flow-level)",
         Some(&format!("{} flows", snap.flows.len())),
         theme::info(),
     );
@@ -257,18 +297,33 @@ fn draw_filter_band(
         "device, service, host, owner, rhythm…",
         &mut state.focus_pattern_search,
     );
+    let mut after_search = search_rect.right() + 8.0;
+    if has_pattern_filters(state) {
+        let clr = Rect::from_min_size(Pos2::new(after_search, area.top() + 2.0), Vec2::new(82.0, 23.0));
+        let p = ui.painter().clone();
+        if clr.right() <= area.right() && w::clear_filters_button(ui, &p, clr, "pat_clear_filters") {
+            state.pattern_search.clear();
+            state.pattern_rhythm = None;
+            state.pattern_owner_filter = None;
+            state.selected_pattern = None;
+        }
+        after_search = clr.right() + 10.0;
+    }
 
     let rhythm_count = |rhythm: &str| -> usize {
         search_matched
             .iter()
-            .filter(|&&i| snap.patterns[i].rhythm.eq_ignore_ascii_case(rhythm))
+            .filter(|&&i| {
+                snap.patterns[i].rhythm.eq_ignore_ascii_case(rhythm)
+                    && matches_owner(&snap.patterns[i], state.pattern_owner_filter.as_deref())
+            })
             .count()
     };
 
     let chips_rect = if single_row {
         Rect::from_min_size(
-            Pos2::new(search_rect.right() + 12.0, area.top()),
-            Vec2::new((area.right() - search_rect.right() - 12.0).max(120.0), 60.0),
+            Pos2::new(after_search, area.top()),
+            Vec2::new((area.right() - after_search).max(120.0), 60.0),
         )
     } else {
         Rect::from_min_size(
@@ -289,7 +344,7 @@ fn draw_filter_band(
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let all_lbl = format!("All {}", search_matched.len());
+                let all_lbl = format!("All {} pat", search_matched.len());
                 if w::chip_widget(
                     ui,
                     &all_lbl,
@@ -330,11 +385,66 @@ fn draw_filter_band(
         state.pattern_rhythm = next;
     }
 
-    if single_row {
+    let mut bottom_y = if single_row {
         area.top() + chips_h.max(search_h)
     } else {
         chips_rect.top() + chips_h
+    };
+
+    let rhythm_matched: Vec<usize> = search_matched
+        .iter()
+        .copied()
+        .filter(|&i| matches_rhythm(&snap.patterns[i], state.pattern_rhythm.as_deref()))
+        .collect();
+    let owners = available_owners(&snap.patterns, &rhythm_matched);
+    if owners.len() >= 2 {
+        let owner_y = bottom_y + 4.0;
+        let p = ui.painter().clone();
+        let mut ox = area.left();
+        let all_lbl = "All owners";
+        let all_w = w::measure(&p, all_lbl, &theme::sans_md(10.5)) + 16.0;
+        let all_r = Rect::from_min_size(Pos2::new(ox, owner_y), Vec2::new(all_w, 22.0));
+        if w::filter_tab(
+            ui,
+            &p,
+            all_r,
+            all_lbl,
+            state.pattern_owner_filter.is_none(),
+            theme::accent(),
+            "pat_owner_all",
+        ) {
+            state.pattern_owner_filter = None;
+            state.selected_pattern = None;
+        }
+        ox = all_r.right() + 6.0;
+        for (owner, cnt) in &owners {
+            let lbl = format!("{owner} {cnt}");
+            let ow = w::measure(&p, &lbl, &theme::sans_md(10.5)) + 16.0;
+            if ox + ow > area.right() {
+                break;
+            }
+            let or = Rect::from_min_size(Pos2::new(ox, owner_y), Vec2::new(ow, 22.0));
+            let active = state
+                .pattern_owner_filter
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case(owner));
+            if w::filter_tab(
+                ui,
+                &p,
+                or,
+                &lbl,
+                active,
+                theme::info(),
+                &format!("pat_owner_{owner}"),
+            ) {
+                state.pattern_owner_filter = if active { None } else { Some(owner.clone()) };
+                state.selected_pattern = None;
+            }
+            ox = or.right() + 6.0;
+        }
+        bottom_y = owner_y + 22.0;
     }
+    bottom_y
 }
 
 fn draw_list(
@@ -972,5 +1082,19 @@ mod tests {
 
         toggle_rhythm_filter(&mut active, "streaming");
         assert_eq!(active, None);
+    }
+
+    #[test]
+    fn owner_filter_scopes_patterns_and_tracks_active_state() {
+        let pats = fixture();
+        let all: Vec<usize> = (0..pats.len()).collect();
+        let owners = available_owners(&pats, &all);
+        assert!(owners.len() >= 2);
+        let backblaze = filtered_ranked_indices_scoped(&pats, "", None, Some("backblaze"));
+        assert_eq!(backblaze, vec![4]);
+        let mut state = UiState::default();
+        assert!(!has_pattern_filters(&state));
+        state.pattern_owner_filter = Some("Backblaze".to_owned());
+        assert!(has_pattern_filters(&state));
     }
 }
