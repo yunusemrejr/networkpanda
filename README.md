@@ -20,25 +20,45 @@ external network dependency.
 
 ![networkpanda timeline](docs/timeline.png)
 
+![networkpanda patterns](docs/patterns.png)
+
 ## Design
 
-The console uses a "phosphor bench" identity: a pine-black ground (`#090D0C`),
-warm bone ink, acid-chartreuse signal (`#C8FF4D`) for primary actions,
-selection and download traffic, and hot coral (`#FF7B59`) for upload traffic.
-Glow is reserved for the mark and live traces, never for text or fields.
+The console ships with three WCAG AA–verified instrument themes selectable from
+the header, command palette (`Ctrl+K`), or `--theme`:
 
-- **Type**: Sora for display figures and titles, Archivo for prose and
-  controls, DM Mono only for addresses, rates, timestamps and keycaps. All
-  families are bundled under `assets/fonts/` with their OFL licences.
-- **Mark**: a detailed vector panda mark that animates live in the console
-  header (blink, glance, ear twitch, radar arc), with static SVG masters in
-  `assets/logo.svg` and `assets/logo-mark.svg` and an inline mark in exported
-  HTML reports.
-- **Layout**: every view adapts from desktop widths down to the 800×600 minimum
-  window (stacked vitals, wrapped chips, responsive topology labels, a narrowed
-  incident brief and compact chart rows).
-- **Report**: exported HTML reports share the palette, typography hierarchy
-  and inline logo, and remain fully offline single files.
+- **Obsidian** (default): warm sumi-inkstone surfaces (`#131015`) stepped by
+  lightness, chalk-bone ink, etched bamboo-citrine (`#D8F25A`) reserved for
+  primary actions and selection, glacier cerulean (`#67B8F7`) for download
+  flux, and signal vermilion-coral (`#F57B62`) for upload flux.
+- **Alabaster** (daylight): anodized warm aluminum ground (`#ECEAE4`) with
+  deep bamboo-olive primary actions and high-contrast cobalt/vermilion/crimson
+  semantics.
+- **High contrast**: deep obsidian ground with boosted hairline borders and
+  AAA-level contrast.
+
+- **Type**: Host Grotesk Bold for display figures and titles (with native arrow
+  `↓ ↑ → ↔` and Turkish glyph coverage), Nunito Sans (400/600/700/800) for
+  proportional UI prose and controls, and JetBrains Mono strictly for
+  fixed-width data (IPs, MACs, rates, timestamps, keycaps). Bundled under
+  `assets/fonts/`.
+- **Mark**: a geometric vector panda mark that animates live in the console
+  header (blink, glance, ear twitch, radar arc), synchronized with
+  `assets/logo.svg`, `assets/logo-mark.svg`, `assets/icon-*.png`, and the
+  inline mark in exported HTML reports.
+- **Charts & trends**: interactive hover crosshairs with packet-rate & total
+  readouts, P95 envelopes and incident markers on Overview (Down/Up, Stacked
+  Classes, and Packets modes), side-by-side Bandwidth & calibrated 0–100 Risk
+  trajectory charts in Devices, class-mix & direction-split strips plus inline
+  rate bars in Traffic, chronological Event density histogram in Timeline, and
+  interactive cadence trend, clickable rhythm frequency bars, and device ×
+  service heatmap in Patterns.
+- **Layout**: every view adapts cleanly from 1440×900 desktop down to the
+  800×600 minimum window.
+- **Report**: exported HTML reports share the Obsidian/Alabaster palette
+  (including `@media (prefers-color-scheme: light)` and `@media print`),
+  synchronized inline panda mark, and offline inline SVG throughput & class/
+  rhythm distribution charts — zero scripts and zero external URLs.
 
 ## Quick start
 
@@ -85,19 +105,23 @@ when no display is available (useful for servers and CI screenshots).
   (otherwise the current directory; override with `NP_REPORT_DIR`), and `?`
   opens the shortcut sheet. The palette's *Copy incident brief* puts a Markdown
   summary on the clipboard.
-- **Flow inspector** (Traffic): click any flow for endpoints, live rate,
-  forward/reverse split, ML class confidence, hostnames/protocol evidence
-  (SNI, HTTP host, DNS, TLS, TCP flags), plus *Open device*, *Copy details*,
-  *Close* and *Filter to <class>*. Sort columns by Time/Rate/Class/Traffic/
-  Packets/Age, filter by class chips and scope (All/Active/Outbound/Inbound/LAN),
-  and search across IPs, ports, hosts, protocols and classes.
+- **Traffic**: starts sorted by `Rate (Mbps)` descending with inline rate bars,
+  a clickable class-mix strip and download/upload split bar. Click any flow to
+  open the inspector with endpoints, live rate, forward/reverse split, ML class
+  confidence, SNI/HTTP/DNS/TLS/TCP evidence, and *Open device*, *Copy details*,
+  *Close* and *Filter to <class>*.
 - **Devices**: sort by Risk/Traffic/Name/IP, search names/aliases/IPs/vendors,
-  rename any device with a local alias, jump to its flows or its own Timeline,
-  copy its IP, and click its top flows to open the inspector. `Open finding`
-  jumps straight to the finding detail.
-- **Threats**: search evidence, filter by severity, mute/unmute findings (muted
-  findings stay under the Muted chip), copy a finding brief, open the affected
-  device, or click a related flow to inspect it in Traffic.
+  inspect download/upload split, 60s bandwidth oscilloscope and calibrated
+  0–100 risk trajectory, rename any device with a local alias, jump to its
+  flows or its own Timeline, copy its IP, or open its top finding.
+- **Threats**: switch between Active, Muted and Resolved findings, search
+  evidence, filter by severity, inspect the linked device's 0–100 risk
+  trajectory, mute/unmute findings, copy a finding brief, or jump straight to
+  the affected device or related flows.
+- **Patterns**: search by device, service, host, owner hint or rhythm, filter
+  by rhythm tabs or click bars in the frequency chart, click cells in the
+  device × service heatmap to inspect a pattern's rate trend, and copy a
+  ready-to-send owner check-in note.
 - **Network**: traffic-weighted topology with risk halos, cursor focus and
   double-click to inspect a device, scan start/cancel, ML engine status and a
   four-column discovery band.
@@ -133,11 +157,13 @@ OPTIONS:
     --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
+    --theme <NAME>        Console theme: obsidian, alabaster, high-contrast
     --screenshot <PNG>    Save one frame to PNG and exit
     --delay-ms <MS>       Screenshot settle delay (default 1200)
     --seconds <N>         Live capture duration for --json headless runs
     --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
     --csv <FILE>          Write the flow table as CSV and exit (with --demo, --replay or --seconds)
+    --report <HTML>       Write an offline HTML incident report and exit (with --demo, --replay or --seconds)
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help
@@ -208,7 +234,7 @@ crates/np-core/        parser/capture bridge, analyzer, scanner, JSON model
 crates/np-app/         egui console + CLI binary (`networkpanda`)
 c/                     C11 packet capture/parser + tests
 cpp/                   C++17 ML engine + tests
-assets/fonts/          bundled Archivo, Sora, DM Mono + their SIL OFL texts
+assets/fonts/          bundled Host Grotesk, Nunito Sans, JetBrains Mono + their SIL OFL texts
 assets/                panda logo SVG/PNG and window icon sizes
 scripts/check.sh       build + run all native and Rust test suites
 docs/                  screenshots

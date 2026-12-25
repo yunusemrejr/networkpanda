@@ -1,4 +1,4 @@
-//! Screen views for the NETWORKPANDA console.
+//! Screen views for the networkpanda console.
 
 pub mod devices;
 pub mod network;
@@ -23,24 +23,24 @@ pub fn search_box(
         return false;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, theme::PANEL);
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, theme::panel());
     painter.line_segment(
         [
             Pos2::new(rect.left(), rect.bottom() - 0.5),
             Pos2::new(rect.right(), rect.bottom() - 0.5),
         ],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     let cx = rect.left() + 9.0;
     let cy = rect.center().y;
     painter.circle_stroke(
         Pos2::new(cx - 1.0, cy - 1.0),
         4.0,
-        Stroke::new(1.3, theme::FAINT),
+        Stroke::new(1.3, theme::faint()),
     );
     painter.line_segment(
         [Pos2::new(cx + 2.0, cy + 2.0), Pos2::new(cx + 5.5, cy + 5.5)],
-        Stroke::new(1.3, theme::FAINT),
+        Stroke::new(1.3, theme::faint()),
     );
     let inner = Rect::from_min_max(
         Pos2::new(rect.left() + 21.0, rect.top() + 2.0),
@@ -51,13 +51,13 @@ pub fn search_box(
         let resp = egui::TextEdit::singleline(text)
             .hint_text(
                 egui::RichText::new(hint)
-                    .color(theme::FAINT)
+                    .color(theme::faint())
                     .font(theme::sans(12.0)),
             )
             .frame(egui::Frame::NONE)
             .desired_width(inner.width())
             .font(theme::sans(12.0))
-            .text_color(theme::TEXT)
+            .text_color(theme::text())
             .margin(egui::Margin::symmetric(0, 4))
             .show(ui);
         if *focus {
@@ -68,4 +68,3 @@ pub fn search_box(
     });
     changed
 }
-

@@ -1,5 +1,5 @@
 use crate::gui::views::search_box;
-use crate::gui::{theme, widgets as w, TrafficScope, TrafficSort, UiState};
+use crate::gui::{charts, theme, widgets as w, TrafficScope, TrafficSort, UiState};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2,
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 if w::chip_widget(
                     ui,
                     "All classes",
-                    theme::ACCENT,
+                    theme::accent(),
                     current.is_none(),
                     false,
                     None,
@@ -56,7 +56,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 }
                 for (label, _bytes, col) in &classes {
                     let sel = current.as_deref() == Some(label.as_str());
-                    if w::chip_widget(ui, label, *col, sel, true, None).clicked() {
+                    if w::chip_widget(ui, label, *col, sel, false, None).clicked() {
                         chosen_class = Some(Some(label.clone()));
                     }
                 }
@@ -96,11 +96,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let defs: [(TrafficScope, Color32, bool); 5] = [
-                (TrafficScope::All, theme::ACCENT, false),
-                (TrafficScope::Active, theme::OK, true),
-                (TrafficScope::Outbound, theme::ACCENT, true),
-                (TrafficScope::Inbound, theme::UPLOAD, true),
-                (TrafficScope::Lan, theme::FILE, true),
+                (TrafficScope::All, theme::accent(), false),
+                (TrafficScope::Active, theme::ok(), false),
+                (TrafficScope::Outbound, theme::upload(), false),
+                (TrafficScope::Inbound, theme::download(), false),
+                (TrafficScope::Lan, theme::file(), false),
             ];
             for (scope, col, dot) in defs {
                 let label = format!("{} {}", scope.label(), scope_counts(scope));
@@ -135,9 +135,45 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         w::compact_count(shown_pkts)
     );
     let band_h = 33.0 + chips_h + 4.0 + 27.0 + 10.0;
-    let body_rect = Rect::from_min_max(Pos2::new(area.left(), area.top() + band_h), area.max);
+    let mut body_rect = Rect::from_min_max(Pos2::new(area.left(), area.top() + band_h), area.max);
     if body_rect.height() < 80.0 {
         return;
+    }
+
+    // ---- Compact analytics strip (class mix + inbound/outbound split) ----
+    if body_rect.height() > 220.0 && body_rect.width() >= 360.0 {
+        let strip_h = 42.0;
+        let strip_rect = Rect::from_min_size(body_rect.min, Vec2::new(body_rect.width(), strip_h));
+        w::panel_bg(&painter, strip_rect, theme::panel(), theme::border());
+        let inner = strip_rect.shrink2(Vec2::new(12.0, 9.0));
+        let strip_gap = (inner.width() * 0.02).clamp(12.0, 20.0);
+        let right_w = ((inner.width() - strip_gap) * 0.36)
+            .max(168.0)
+            .min((inner.width() - strip_gap) * 0.48);
+        let left_w = (inner.width() - strip_gap - right_w).max(110.0);
+        let mix_rect = Rect::from_min_size(inner.min, Vec2::new(left_w, inner.height()));
+        let div_x = mix_rect.right() + strip_gap * 0.5;
+        painter.line_segment(
+            [Pos2::new(div_x, strip_rect.top() + 7.0), Pos2::new(div_x, strip_rect.bottom() - 7.0)],
+            Stroke::new(1.0, theme::alpha(theme::border(), 140)),
+        );
+        let split_rect = Rect::from_min_size(
+            Pos2::new(mix_rect.right() + strip_gap, inner.top()),
+            Vec2::new((inner.right() - (mix_rect.right() + strip_gap)).max(80.0), inner.height()),
+        );
+        let unfiltered = query.is_empty()
+            && want_class.is_none()
+            && state.traffic_scope == TrafficScope::All;
+        if let Some(clicked_class) = charts::class_mix_strip(ui, &painter, mix_rect, &snap.class_totals) {
+            if state.traffic_class.as_deref() == Some(clicked_class.as_str()) {
+                state.traffic_class = None;
+            } else {
+                state.traffic_class = Some(clicked_class);
+            }
+        }
+        let (bytes_down, bytes_up) = direction_byte_split(&filtered, snap, unfiltered);
+        charts::direction_split_bar(&painter, split_rect, bytes_down, bytes_up);
+        body_rect.min.y += strip_h + 10.0;
     }
 
     // ---- Master / inspector split ----
@@ -174,6 +210,62 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             ),
         );
         draw_inspector(ui, &ctx, &painter, insp_rect, snap, state, f);
+    }
+}
+
+/// Inbound (download) vs outbound (upload) byte split for the analytics strip.
+/// Uses session totals across devices when unfiltered (falling back to visible
+/// flows when device totals are zero), and visible flows when filtered.
+fn direction_byte_split(filtered: &[&FlowView], snap: &Snapshot, unfiltered: bool) -> (u64, u64) {
+    if unfiltered {
+        let session_down: u64 = snap.devices.iter().map(|d| d.bytes_down).sum();
+        let session_up: u64 = snap.devices.iter().map(|d| d.bytes_up).sum();
+        if session_down > 0 || session_up > 0 {
+            return (session_down, session_up);
+        }
+    }
+    let mut down = 0u64;
+    let mut up = 0u64;
+    for f in filtered {
+        match f.direction.as_str() {
+            "inbound" => down = down.saturating_add(f.bytes),
+            "outbound" | "local" => up = up.saturating_add(f.bytes),
+            _ => {
+                let total_pkts = f.fwd_packets.saturating_add(f.rev_packets);
+                let d = if total_pkts > 0 {
+                    ((f.bytes as f64) * (f.rev_packets as f64 / total_pkts as f64)).round() as u64
+                } else {
+                    f.bytes / 2
+                };
+                let d = d.min(f.bytes);
+                down = down.saturating_add(d);
+                up = up.saturating_add(f.bytes.saturating_sub(d));
+            }
+        }
+    }
+    (down, up)
+}
+
+fn max_flow_rate(flows: &[&FlowView]) -> f32 {
+    flows
+        .iter()
+        .map(|f| f.rate_mbps)
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .fold(0.0_f32, f32::max)
+}
+
+fn normalize_rate(rate_mbps: f32, max_rate: f32) -> f32 {
+    if !rate_mbps.is_finite() || !max_rate.is_finite() || rate_mbps <= 0.0 || max_rate <= 0.0 {
+        return 0.0;
+    }
+    (rate_mbps / max_rate).clamp(0.0, 1.0)
+}
+
+fn flow_direction_color(direction: &str) -> Color32 {
+    match direction {
+        "inbound" => theme::download(),
+        "outbound" | "local" => theme::upload(),
+        _ => theme::accent(),
     }
 }
 
@@ -299,11 +391,11 @@ fn sort_header(
     );
     let hovered = resp.hovered();
     let col = if active {
-        theme::ACCENT
+        theme::accent()
     } else if hovered {
-        theme::TEXT
+        theme::text()
     } else {
-        theme::FAINT
+        theme::faint()
     };
     let arrow = if active {
         if state.traffic_sort_desc {
@@ -361,7 +453,7 @@ fn draw_table(
         table_rect,
         "Flows",
         Some(header_right),
-        theme::ACCENT,
+        theme::accent(),
     );
     if content.width() < 180.0 || content.height() < 40.0 {
         return;
@@ -387,29 +479,30 @@ fn draw_table(
             Align2::CENTER_CENTER,
             msg,
             theme::sans_sb(12.5),
-            theme::TEXT,
+            theme::text(),
         );
         painter.text(
             Pos2::new(c.x, c.y + 12.0),
             Align2::CENTER_CENTER,
             w::fit_text(painter, sub, &theme::sans(11.0), content.width() - 20.0),
             theme::sans(11.0),
-            theme::DIM,
+            theme::dim(),
         );
         return;
     }
 
     // Adaptive columns: always show Device, Peer, Class, Rate, Traffic;
     // include Packets/Age when the table has room.
-    let show_age = content.width() >= 600.0;
-    let show_pkts = content.width() >= 500.0;
+    let show_age = content.width() >= 620.0;
+    let show_pkts = content.width() >= 520.0;
+    let compact_cols = content.width() < 460.0;
     let right_edge = content.right() - 9.0;
-    let age_w = 40.0;
-    let pkts_w = 52.0;
-    let bytes_w = 66.0;
-    let rate_w = 58.0;
-    let class_w = (content.width() * 0.14).clamp(64.0, 112.0);
-    let device_w = (content.width() * 0.17).clamp(76.0, 150.0);
+    let age_w = 42.0;
+    let pkts_w = 56.0;
+    let bytes_w = if compact_cols { 66.0 } else { 74.0 };
+    let rate_w = if compact_cols { 80.0 } else { 90.0 };
+    let class_w = (content.width() * 0.14).clamp(56.0, 112.0);
+    let device_w = (content.width() * 0.17).clamp(64.0, 150.0);
     let x0 = content.left();
     let x_dev = x0;
     let x_age_r = right_edge;
@@ -424,9 +517,12 @@ fn draw_table(
         x_pkts_r
     };
     let x_rate_r = x_bytes_r - bytes_w;
-    let x_class = (x_rate_r - rate_w - 8.0 - class_w).max(x_dev + device_w + 60.0);
+    let rate_left = x_rate_r - rate_w;
+    let peer_min = if compact_cols { 40.0 } else { 60.0 };
+    let x_class = (rate_left - 8.0 - class_w).max(x_dev + device_w + peer_min);
+    let class_avail = (rate_left - 6.0 - x_class).clamp(24.0, class_w);
     let x_peer = x_dev + device_w + 10.0;
-    let peer_w = (x_class - 8.0 - x_peer).max(48.0);
+    let peer_w = (x_class - 8.0 - x_peer).max(36.0);
 
     // Header row with clickable sort targets.
     sort_header(
@@ -446,7 +542,7 @@ fn draw_table(
         Align2::LEFT_TOP,
         "Peer",
         theme::sans_md(10.5),
-        theme::FAINT,
+        theme::faint(),
     );
     sort_header(
         ui,
@@ -467,7 +563,7 @@ fn draw_table(
         ui,
         painter,
         right_x(x_rate_r, rate_w),
-        "Rate",
+        "Rate (Mbps)",
         TrafficSort::Rate,
         state,
         true,
@@ -508,10 +604,11 @@ fn draw_table(
             Pos2::new(content.left(), head_y + 19.0),
             Pos2::new(content.right(), head_y + 19.0),
         ],
-        Stroke::new(1.0, theme::alpha(theme::BORDER, 130)),
+        Stroke::new(1.0, theme::alpha(theme::border(), 130)),
     );
 
-    let row_h = 30.0;
+    let peak_rate = max_flow_rate(filtered);
+    let row_h = 32.0;
     let row_w = (list_rect.width() - 8.0).max(160.0);
     let list_painter = painter.with_clip_rect(list_rect);
     ui.scope_builder(
@@ -538,24 +635,25 @@ fn draw_table(
                                 Pos2::new(row.left(), row.bottom() - 0.5),
                                 Pos2::new(row.right(), row.bottom() - 0.5),
                             ],
-                            Stroke::new(1.0, theme::alpha(theme::BORDER, 150)),
+                            Stroke::new(1.0, theme::alpha(theme::border(), 150)),
                         );
                         if selected {
                             list_painter.rect_filled(
                                 row,
                                 CornerRadius::ZERO,
-                                theme::alpha(theme::ACCENT, 20),
+                                theme::alpha(theme::accent(), 22),
                             );
-                            list_painter.rect_filled(
-                                Rect::from_min_size(row.min, Vec2::new(2.0, row.height())),
+                            list_painter.rect_stroke(
+                                row,
                                 CornerRadius::ZERO,
-                                theme::ACCENT,
+                                Stroke::new(1.0, theme::alpha(theme::accent(), 140)),
+                                StrokeKind::Inside,
                             );
                         } else if resp.hovered() {
                             list_painter.rect_filled(
                                 row,
                                 CornerRadius::ZERO,
-                                theme::alpha(theme::DEEP, 160),
+                                theme::alpha(theme::raised(), 150),
                             );
                         }
                         let cy = row.center().y;
@@ -574,11 +672,11 @@ fn draw_table(
                                 }
                             });
                         list_painter.text(
-                            Pos2::new(x_dev, cy),
+                            Pos2::new(x_dev + 4.0, cy),
                             Align2::LEFT_CENTER,
-                            w::fit_text(&list_painter, &dev, &theme::sans_md(11.5), device_w),
+                            w::fit_text(&list_painter, &dev, &theme::sans_md(11.5), (device_w - 4.0).max(20.0)),
                             theme::sans_md(11.5),
-                            theme::TEXT,
+                            theme::text(),
                         );
                         let mut peer = String::new();
                         if !f.peer_label.is_empty() {
@@ -594,13 +692,13 @@ fn draw_table(
                             w::fit_text(&list_painter, &peer, &theme::sans(11.5), peer_w),
                             theme::sans(11.5),
                             if f.peer_label.is_empty() {
-                                theme::DIM
+                                theme::dim()
                             } else {
-                                theme::TEXT
+                                theme::text()
                             },
                         );
                         let (chip_label, chip_col) = if f.own_scan {
-                            ("own scan".to_owned(), theme::ACCENT)
+                            ("own scan".to_owned(), theme::accent())
                         } else {
                             (f.class_label.clone(), ccol)
                         };
@@ -610,33 +708,53 @@ fn draw_table(
                             &chip_label,
                             chip_col,
                             false,
-                            Some(class_w - 2.0),
+                            Some(class_avail - 2.0),
                         );
+                        let rate_col = flow_direction_color(&f.direction);
+                        let rate_frac = normalize_rate(f.rate_mbps, peak_rate);
                         list_painter.text(
-                            Pos2::new(x_rate_r, cy),
+                            Pos2::new(x_rate_r, row.top() + 12.0),
                             Align2::RIGHT_CENTER,
                             w::mbps(f.rate_mbps),
-                            theme::sans_md(11.0),
+                            theme::data_md(11.0),
                             if f.rate_mbps > 0.0 {
-                                theme::ACCENT
+                                rate_col
                             } else {
-                                theme::FAINT
+                                theme::faint()
                             },
                         );
+                        let bar_w = (rate_w - 10.0).max(24.0);
+                        let bar_track = Rect::from_min_size(
+                            Pos2::new(x_rate_r - bar_w, row.bottom() - 7.0),
+                            Vec2::new(bar_w, 3.0),
+                        );
+                        list_painter.rect_filled(
+                            bar_track,
+                            CornerRadius::same(1),
+                            theme::alpha(theme::grid(), 190),
+                        );
+                        if rate_frac > 0.0 {
+                            let fill_w = (bar_w * rate_frac).clamp(2.0, bar_w);
+                            list_painter.rect_filled(
+                                Rect::from_min_size(bar_track.min, Vec2::new(fill_w, 3.0)),
+                                CornerRadius::same(1),
+                                theme::alpha(rate_col, 215),
+                            );
+                        }
                         list_painter.text(
                             Pos2::new(x_bytes_r, cy),
                             Align2::RIGHT_CENTER,
                             w::human_bytes(f.bytes),
-                            theme::sans(11.0),
-                            theme::DIM,
+                            theme::data(11.0),
+                            theme::dim(),
                         );
                         if show_pkts {
                             list_painter.text(
                                 Pos2::new(x_pkts_r, cy),
                                 Align2::RIGHT_CENTER,
                                 w::compact_count(f.packets),
-                                theme::sans(11.0),
-                                theme::DIM,
+                                theme::data(11.0),
+                                theme::dim(),
                             );
                         }
                         if show_age {
@@ -644,8 +762,8 @@ fn draw_table(
                                 Pos2::new(x_age_r, cy),
                                 Align2::RIGHT_CENTER,
                                 w::age_from(f.last_seen, snap.now),
-                                theme::sans(10.5),
-                                theme::FAINT,
+                                theme::data(10.5),
+                                theme::faint(),
                             );
                         }
                         if resp.clicked() {
@@ -716,7 +834,7 @@ fn draw_inspector(
         Align2::LEFT_TOP,
         w::fit_text(painter, &dev_name, &theme::display(19.0), width),
         theme::display(19.0),
-        theme::TEXT,
+        theme::text(),
     );
     y += 27.0;
     let direction = match f.direction.as_str() {
@@ -735,17 +853,20 @@ fn draw_inspector(
         Align2::LEFT_TOP,
         w::fit_text(painter, &sub, &theme::sans(11.0), width),
         theme::sans(11.0),
-        theme::DIM,
+        theme::dim(),
     );
     y += 22.0;
 
     // Endpoint card.
     let ep_h = 52.0;
     if y + ep_h < max_y {
-        painter.rect_filled(
-            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ep_h)),
+        let ep_rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ep_h));
+        painter.rect_filled(ep_rect, CornerRadius::ZERO, theme::panel2());
+        painter.rect_stroke(
+            ep_rect,
             CornerRadius::ZERO,
-            theme::PANEL2,
+            Stroke::new(1.0, theme::alpha(theme::border(), 140)),
+            StrokeKind::Inside,
         );
         let src = format!(
             "{}:{}",
@@ -775,7 +896,7 @@ fn draw_inspector(
                 width - 22.0,
             ),
             theme::data(11.5),
-            theme::TEXT,
+            theme::text(),
         );
         let app = if !f.peer_label.is_empty() {
             f.peer_label.clone()
@@ -803,14 +924,15 @@ fn draw_inspector(
     if y + stat_h < max_y {
         let cols = 3.0;
         let cw = width / cols;
+        let rate_col = if f.rate_mbps > 0.0 {
+            flow_direction_color(&f.direction)
+        } else {
+            theme::faint()
+        };
         let metrics = [
-            (
-                "Rate",
-                format!("{} Mbps", w::mbps(f.rate_mbps)),
-                theme::ACCENT,
-            ),
-            ("Traffic", w::human_bytes(f.bytes), theme::TEXT),
-            ("Packets", w::compact_count(f.packets), theme::TEXT),
+            ("Rate", format!("{} Mbps", w::mbps(f.rate_mbps)), rate_col),
+            ("Traffic", w::human_bytes(f.bytes), theme::text()),
+            ("Packets", w::compact_count(f.packets), theme::text()),
         ];
         for (i, (label, value, col)) in metrics.iter().enumerate() {
             let x = left + i as f32 * cw;
@@ -819,46 +941,64 @@ fn draw_inspector(
                 Align2::LEFT_TOP,
                 *label,
                 theme::sans_md(10.0),
-                theme::FAINT,
+                theme::faint(),
             );
             painter.text(
-                Pos2::new(x, y + 15.0),
+                Pos2::new(x, y + 16.0),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, value, &theme::display(16.0), cw - 6.0),
-                theme::display(16.0),
+                w::fit_text(painter, value, &theme::data_md(14.5), cw - 6.0),
+                theme::data_md(14.5),
                 *col,
             );
         }
         y += stat_h;
     }
 
-    // Forward / reverse packet split.
+    // Forward / reverse packet split (dual-tone upload vs download).
     if y + 44.0 < max_y {
-        let total = f.fwd_packets + f.rev_packets;
+        let total = f.fwd_packets.saturating_add(f.rev_packets);
         let fwd_frac = if total > 0 {
-            f.fwd_packets as f32 / total as f32
+            (f.fwd_packets as f32 / total as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
         painter.text(
             Pos2::new(left, y),
             Align2::LEFT_TOP,
-            format!(
-                "Forward {} · Reverse {}",
-                w::compact_count(f.fwd_packets),
-                w::compact_count(f.rev_packets)
-            ),
-            theme::sans(10.5),
-            theme::DIM,
+            format!("Forward {}", w::compact_count(f.fwd_packets)),
+            theme::data(10.0),
+            theme::upload(),
         );
-        let bar = Rect::from_min_size(Pos2::new(left, y + 17.0), Vec2::new(width, 5.0));
-        painter.rect_filled(bar, CornerRadius::same(1), theme::alpha(theme::GRID, 255));
-        if fwd_frac > 0.0 {
-            painter.rect_filled(
-                Rect::from_min_size(bar.min, Vec2::new(bar.width() * fwd_frac, bar.height())),
-                CornerRadius::same(1),
-                ccol,
-            );
+        painter.text(
+            Pos2::new(right, y),
+            Align2::RIGHT_TOP,
+            format!("Reverse {}", w::compact_count(f.rev_packets)),
+            theme::data(10.0),
+            theme::download(),
+        );
+        let bar = Rect::from_min_size(Pos2::new(left, y + 17.0), Vec2::new(width, 6.0));
+        painter.rect_filled(bar, CornerRadius::same(2), theme::grid());
+        if total > 0 {
+            let fwd_w = (bar.width() * fwd_frac).round();
+            if fwd_w > 0.5 {
+                painter.rect_filled(
+                    Rect::from_min_size(bar.min, Vec2::new(fwd_w, bar.height())),
+                    CornerRadius::same(1),
+                    theme::upload(),
+                );
+            }
+            let gap_px = if fwd_w > 0.5 { 1.0 } else { 0.0 };
+            let rev_w = (bar.width() - fwd_w - gap_px).max(0.0);
+            if rev_w > 0.5 && f.rev_packets > 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(bar.left() + fwd_w + gap_px, bar.top()),
+                        Vec2::new(rev_w, bar.height()),
+                    ),
+                    CornerRadius::same(1),
+                    theme::download(),
+                );
+            }
         }
         let dur = (f.last_seen - f.first_seen).max(0.0);
         let last = w::age_from(f.last_seen, snap.now);
@@ -868,11 +1008,11 @@ fn draw_inspector(
             format!("{last} ago")
         };
         painter.text(
-            Pos2::new(left, y + 28.0),
+            Pos2::new(left, y + 29.0),
             Align2::LEFT_TOP,
             format!("Seen {:.0}s · last packet {}", dur, last_txt),
             theme::sans(10.5),
-            theme::FAINT,
+            theme::faint(),
         );
         y += 48.0;
     }
@@ -888,7 +1028,7 @@ fn draw_inspector(
                 f.confidence * 100.0
             ),
             theme::sans_md(10.5),
-            theme::DIM,
+            theme::dim(),
         );
         let bar = Rect::from_min_size(Pos2::new(left, y + 17.0), Vec2::new(width, 4.0));
         w::usage_bar(painter, bar, f.confidence, ccol);
@@ -921,7 +1061,7 @@ fn draw_inspector(
     if !facts.is_empty() && y + 22.0 < max_y {
         painter.line_segment(
             [Pos2::new(left, y), Pos2::new(right, y)],
-            Stroke::new(1.0, theme::alpha(theme::BORDER, 150)),
+            Stroke::new(1.0, theme::alpha(theme::border(), 150)),
         );
         y += 9.0;
         for (label, val) in facts.iter().take(6) {
@@ -933,14 +1073,19 @@ fn draw_inspector(
                 Align2::LEFT_TOP,
                 *label,
                 theme::sans(10.5),
-                theme::FAINT,
+                theme::faint(),
             );
+            let val_font = if matches!(*label, "SNI" | "HTTP Host" | "DNS" | "TLS" | "TCP flags") {
+                theme::data(10.5)
+            } else {
+                theme::sans(11.0)
+            };
             painter.text(
                 Pos2::new(left + 74.0, y),
                 Align2::LEFT_TOP,
-                w::fit_text(painter, val, &theme::sans(11.0), width - 74.0),
-                theme::sans(11.0),
-                theme::TEXT,
+                w::fit_text(painter, val, &val_font, width - 74.0),
+                val_font,
+                theme::text(),
             );
             y += 17.0;
         }
@@ -950,7 +1095,7 @@ fn draw_inspector(
             Align2::LEFT_TOP,
             "No application hostname or TLS metadata captured.",
             theme::sans(11.0),
-            theme::FAINT,
+            theme::faint(),
         );
     }
 
@@ -976,7 +1121,7 @@ fn draw_inspector(
         "Open device",
         "flow-open-dev",
         true,
-        theme::ACCENT,
+        theme::accent(),
     ) {
         state.inspect(f.device_ip);
     }
@@ -987,7 +1132,7 @@ fn draw_inspector(
         "Copy details",
         "flow-copy",
         false,
-        theme::ACCENT,
+        theme::accent(),
     ) {
         let details = flow_details_text(f, snap, state);
         state.copy_text(ctx, "Flow details", details);
@@ -999,7 +1144,7 @@ fn draw_inspector(
         "Close",
         "flow-close",
         false,
-        theme::DIM,
+        theme::dim(),
     ) {
         state.selected_flow = None;
     }
@@ -1051,14 +1196,14 @@ fn flow_button(
     let hovered = resp.hovered();
     let (fill, border, text) = if primary {
         if hovered {
-            (accent, accent, theme::DEEP)
+            (theme::accent_hover(), theme::accent_hover(), theme::on_accent())
         } else {
-            (theme::alpha(accent, 210), accent, theme::DEEP)
+            (accent, accent, theme::on_accent())
         }
     } else if hovered {
-        (theme::RAISED, theme::alpha(accent, 180), accent)
+        (theme::raised(), theme::alpha(accent, 180), accent)
     } else {
-        (theme::PANEL2, theme::BORDER, accent)
+        (theme::panel2(), theme::border(), accent)
     };
     painter.rect_filled(rect, CornerRadius::same(2), fill);
     painter.rect_stroke(
@@ -1198,5 +1343,29 @@ mod tests {
         let text = flow_details_text(f, &snap, &state);
         assert!(text.contains(&format!("Flow #{}", f.id)));
         assert!(text.contains(&f.class_label));
+    }
+
+    #[test]
+    fn default_sort_is_rate_descending() {
+        let state = UiState::default();
+        assert_eq!(state.traffic_sort, TrafficSort::Rate);
+        assert!(state.traffic_sort_desc);
+    }
+
+    #[test]
+    fn rate_normalization_handles_edge_values() {
+        assert_eq!(normalize_rate(0.0, 10.0), 0.0);
+        assert_eq!(normalize_rate(5.0, 10.0), 0.5);
+        assert_eq!(normalize_rate(15.0, 10.0), 1.0);
+        assert_eq!(normalize_rate(f32::NAN, 10.0), 0.0);
+        assert_eq!(normalize_rate(5.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn direction_byte_split_is_positive_on_demo() {
+        let snap = PreviewBackend::new().snapshot();
+        let all: Vec<&FlowView> = snap.flows.iter().collect();
+        let (down, up) = direction_byte_split(&all, &snap, true);
+        assert!(down > 0 && up > 0);
     }
 }

@@ -17,6 +17,10 @@ fn default_ui_zoom_pct() -> u16 {
     100
 }
 
+fn default_theme() -> String {
+    "obsidian".to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileData {
     #[serde(default)]
@@ -25,6 +29,8 @@ pub struct ProfileData {
     pub muted_findings: BTreeSet<String>,
     #[serde(default = "default_ui_zoom_pct")]
     pub ui_zoom_pct: u16,
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 impl Default for ProfileData {
@@ -33,6 +39,7 @@ impl Default for ProfileData {
             device_names: BTreeMap::new(),
             muted_findings: BTreeSet::new(),
             ui_zoom_pct: default_ui_zoom_pct(),
+            theme: default_theme(),
         }
     }
 }
@@ -128,6 +135,43 @@ impl Profile {
 
     pub fn reset_ui_zoom(&mut self) -> bool {
         self.set_ui_zoom_pct(100)
+    }
+
+    pub fn is_light_theme(&self) -> bool {
+        matches!(self.data.theme.to_ascii_lowercase().as_str(), "alabaster" | "light" | "daylight")
+    }
+
+    pub fn theme_name(&self) -> &'static str {
+        match self.data.theme.to_ascii_lowercase().as_str() {
+            "alabaster" | "light" | "daylight" => "alabaster",
+            "high-contrast" | "high_contrast" | "hc" => "high-contrast",
+            _ => "obsidian",
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: &str) -> bool {
+        let norm = match theme.trim().to_ascii_lowercase().as_str() {
+            "alabaster" | "light" | "daylight" => "alabaster",
+            "high-contrast" | "high_contrast" | "hc" => "high-contrast",
+            _ => "obsidian",
+        };
+        if self.data.theme != norm {
+            self.data.theme = norm.to_owned();
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_theme(&mut self) -> &'static str {
+        let next = match self.theme_name() {
+            "obsidian" => "alabaster",
+            "alabaster" => "high-contrast",
+            _ => "obsidian",
+        };
+        self.set_theme(next);
+        self.theme_name()
     }
 
     pub fn custom_name(&self, ip: Ipv4Addr) -> Option<&str> {
@@ -379,5 +423,21 @@ mod tests {
         p.dirty = false;
         p.unmute_all();
         assert!(!p.dirty);
+    }
+
+    #[test]
+    fn theme_persists_toggles_and_defaults_on_legacy_profile() {
+        let path = temp_path("theme");
+        std::fs::write(&path, r#"{"device_names":{},"muted_findings":[]}"#).unwrap();
+        let mut p = Profile::load_from(path.clone());
+        assert_eq!(p.theme_name(), "obsidian");
+        assert!(!p.is_light_theme());
+        assert_eq!(p.toggle_theme(), "alabaster");
+        assert!(p.is_light_theme());
+        assert!(p.save_if_dirty().unwrap().is_ok());
+        let reloaded = Profile::load_from(path.clone());
+        assert_eq!(reloaded.theme_name(), "alabaster");
+        assert!(reloaded.is_light_theme());
+        let _ = std::fs::remove_file(path);
     }
 }

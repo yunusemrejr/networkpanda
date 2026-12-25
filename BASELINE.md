@@ -79,3 +79,23 @@ compact Network swapped to a readable topology ledger (name + full ↓↑ rates 
 incident title crowding and narrow brief on Timeline, clipped action buttons and
 hidden recommendation on Threats, status-dot clutter across all views, and
 old-palette report CSS. `cargo clippy --workspace --all-targets` is clean.
+
+## After instrument design, charts & multi-theme overhaul (2026-12-25)
+
+Replaced the pine-black/Sora/Archivo/DM Mono skin with the 3-theme instrument
+system (`Obsidian` sumi-inkstone `#131015`, `Alabaster` anodized daylight
+`#ECEAE4`, `HighContrast`), bundled Host Grotesk + Nunito Sans + JetBrains Mono
+(true SFNT TTFs verified at runtime by unit test), unified the panda mark across
+`brand.rs`, `assets/logo*.svg`, `assets/icon-*.png`, and `report.rs`, eliminated
+startup flatline clamping in `preview.rs`, built interactive charts across all 7
+views, and embedded offline SVG trend & distribution charts into `report.rs`.
+
+| Aspect | After | How measured |
+| --- | --- | --- |
+| Native + Rust suites | all green — 92,572 C checks, C++ ML tests, 85 `np-app` + 44 `np-core` tests | `./scripts/check.sh` exit 0 |
+| Clippy | zero warnings | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Release binary | rebuilt cleanly with `cargo build --release -p np-app` | `./target/release/networkpanda --version` |
+| CLI smoke checks | `--demo --json` (12 devices, 44 flows, 19 patterns), `--demo --csv` (44 rows + header), `--scan-only --json`, `--demo --report` | all exit 0 |
+| Screenshots 1440×900 | all 7 views refreshed in `docs/*.png` (including `docs/patterns.png`) + Obsidian/Alabaster checks | `--demo --seed 1 --view <v> --screenshot docs/<v>.png` |
+| Screenshots 800×600 | all 7 views verified with zero text overlap/clipping | `NP_WINDOW_SIZE=800x600` |
+| Offline HTML report | rendered in headless Chromium with inline SVG throughput & class/rhythm charts, zero scripts/external URLs | `--demo --seed 1 --report .ogpi/after/report.html` |

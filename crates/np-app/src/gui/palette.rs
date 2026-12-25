@@ -1,9 +1,9 @@
 //! Command palette: one keyboard-first jump target across devices, flows,
-//! findings and console actions.
+//! findings, autonomous patterns and console actions.
 
 use crate::gui::theme;
 use crate::gui::{widgets as w, UiState, View};
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Sense, Stroke, Ui, Vec2};
 use np_core::model::Snapshot;
 use std::net::Ipv4Addr;
 
@@ -13,9 +13,11 @@ pub enum PaletteAction {
     InspectDevice(Ipv4Addr),
     OpenFlow(u64),
     OpenFinding(String),
+    OpenPattern(String),
     Scan,
     CancelScan,
     TogglePause,
+    CycleTheme,
     ExportReport,
     CopyReport,
     ShowHelp,
@@ -60,8 +62,14 @@ fn action_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
     });
     hits.push(PaletteHit {
         kind: "ACTION",
+        title: format!("Switch theme (current: {})", theme::mode().label()),
+        subtitle: "Cycle Obsidian / Alabaster / High contrast (T)".to_owned(),
+        action: PaletteAction::CycleTheme,
+    });
+    hits.push(PaletteHit {
+        kind: "ACTION",
         title: "Export HTML incident report".to_owned(),
-        subtitle: "Write a self-contained offline report to Downloads".to_owned(),
+        subtitle: "Write a self-contained offline report with SVG charts".to_owned(),
         action: PaletteAction::ExportReport,
     });
     hits.push(PaletteHit {
@@ -99,6 +107,17 @@ fn action_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
                 title: format!("Rename {}", state.device_label(d)),
                 subtitle: format!("Set a local alias for {ip}"),
                 action: PaletteAction::RenameDevice(ip),
+            });
+        }
+    }
+    if let Some(fid) = &state.selected_finding {
+        if let Some(f) = snap.findings.iter().find(|f| &f.id == fid) {
+            let muted = state.finding_muted(&f.id);
+            hits.push(PaletteHit {
+                kind: "ACTION",
+                title: format!("{} finding: {}", if muted { "Unmute" } else { "Mute" }, f.title),
+                subtitle: format!("{} · {}", f.severity.label(), f.category),
+                action: PaletteAction::ToggleMute(f.id.clone()),
             });
         }
     }
@@ -178,7 +197,7 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
         } else {
             format!("{} · {}:{}", f.peer_label, f.peer_ip, f.peer_port)
         };
-        let title = format!("{dev} -> {peer}");
+        let title = format!("{dev} → {peer}");
         let subtitle = format!(
             "{} · {} · {} Mbps · {} · {}",
             f.class_label,
@@ -229,19 +248,48 @@ pub fn build_hits(snap: &Snapshot, state: &UiState) -> Vec<PaletteHit> {
             });
         }
     }
+
+    // Autonomous patterns: highest severity and rate first.
+    let mut patterns: Vec<&np_core::model::NetworkPattern> = snap.patterns.iter().collect();
+    patterns.sort_by(|a, b| {
+        b.severity.rank().cmp(&a.severity.rank()).then_with(|| {
+            b.rate_mbps
+                .partial_cmp(&a.rate_mbps)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    for p in patterns.into_iter().take(16) {
+        let title = format!("{} → {}", p.device_name, p.service_owner);
+        let subtitle = format!(
+            "{} · {} · {} Mbps · {}",
+            p.rhythm,
+            p.service_role,
+            w::mbps(p.rate_mbps),
+            w::human_bytes(p.bytes)
+        );
+        if matches("PATTERN", &title, &subtitle) {
+            out.push(PaletteHit {
+                kind: "PATTERN",
+                title,
+                subtitle,
+                action: PaletteAction::OpenPattern(p.id.clone()),
+            });
+        }
+    }
     out.truncate(48);
     out
 }
 
 fn kind_color(kind: &str) -> Color32 {
     match kind {
-        "ACTION" => theme::ACCENT,
-        "VIEW" => theme::INFO,
-        "DEVICE" => theme::OK,
-        "FLOW" => theme::FILE,
-        "FINDING" => theme::HIGH,
-        "HELP" => theme::DNS,
-        _ => theme::DIM,
+        "ACTION" => theme::accent(),
+        "VIEW" => theme::info(),
+        "DEVICE" => theme::ok(),
+        "FLOW" => theme::file(),
+        "FINDING" => theme::high(),
+        "PATTERN" => theme::upload(),
+        "HELP" => theme::dns(),
+        _ => theme::dim(),
     }
 }
 
@@ -255,8 +303,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
         .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 82.0))
         .show(&ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::alpha(theme::ACCENT, 150)))
+                .fill(theme::panel())
+                .stroke(Stroke::new(1.0, theme::alpha(theme::accent(), 150)))
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
                     ui.set_width(620.0);
@@ -264,13 +312,13 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                         ui.label(
                             egui::RichText::new("JUMP TO")
                                 .font(theme::sans_bd(10.5))
-                                .color(theme::ACCENT),
+                                .color(theme::accent()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 egui::RichText::new("Ctrl K toggle · Esc close")
                                     .font(theme::sans(10.5))
-                                    .color(theme::FAINT),
+                                    .color(theme::faint()),
                             );
                         });
                     });
@@ -278,7 +326,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut state.palette_query)
                             .id(egui::Id::unique("np-palette-input"))
-                            .hint_text("Search devices, flows, findings, actions…")
+                            .hint_text("Search devices, flows, findings, patterns, actions…")
                             .desired_width(620.0)
                             .font(theme::sans(13.0))
                             .margin(egui::Margin::symmetric(0, 6)),
@@ -294,24 +342,25 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                             Pos2::new(line.left(), ui.cursor().top()),
                             Pos2::new(line.right(), ui.cursor().top()),
                         ],
-                        Stroke::new(1.0, theme::BORDER),
+                        Stroke::new(1.0, theme::border()),
                     );
                     ui.add_space(6.0);
                     let hits = build_hits(snap, state);
+                    let hit_count = hits.len();
                     if hits.is_empty() {
                         ui.add_space(22.0);
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 egui::RichText::new("No matches")
                                     .font(theme::sans_sb(13.0))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.label(
                                 egui::RichText::new(
-                                    "Try a device name, IP, port, class or action such as scan or report.",
+                                    "Try a device name, IP, port, pattern, class or action such as scan or theme.",
                                 )
                                 .font(theme::sans(11.0))
-                                .color(theme::FAINT),
+                                .color(theme::faint()),
                             );
                         });
                         ui.add_space(22.0);
@@ -334,24 +383,19 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                                         p.rect_filled(
                                             rect,
                                             CornerRadius::same(2),
-                                            theme::alpha(theme::ACCENT, 22),
+                                            theme::alpha(theme::accent(), 22),
                                         );
                                         p.rect_stroke(
                                             rect,
                                             CornerRadius::same(2),
-                                            Stroke::new(1.0, theme::alpha(theme::ACCENT, 90)),
+                                            Stroke::new(1.0, theme::alpha(theme::accent(), 110)),
                                             egui::StrokeKind::Inside,
-                                        );
-                                        p.rect_filled(
-                                            Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
-                                            CornerRadius::ZERO,
-                                            theme::ACCENT,
                                         );
                                     } else if resp.hovered() {
                                         p.rect_filled(
                                             rect,
                                             CornerRadius::same(2),
-                                            theme::alpha(theme::RAISED, 170),
+                                            theme::alpha(theme::raised(), 170),
                                         );
                                     }
                                     let col = kind_color(hit.kind);
@@ -362,14 +406,14 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                                         theme::sans_md(9.5),
                                         col,
                                     );
-                                    let title_x = rect.left() + 76.0;
+                                    let title_x = rect.left() + 78.0;
                                     let max_w = rect.right() - title_x - 10.0;
                                     p.text(
                                         Pos2::new(title_x, rect.top() + 13.0),
                                         Align2::LEFT_CENTER,
                                         w::fit_text(p, &hit.title, &theme::sans_sb(12.0), max_w),
                                         theme::sans_sb(12.0),
-                                        theme::TEXT,
+                                        theme::text(),
                                     );
                                     p.text(
                                         Pos2::new(title_x, rect.top() + 29.0),
@@ -381,7 +425,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                                             max_w,
                                         ),
                                         theme::sans(10.5),
-                                        theme::FAINT,
+                                        theme::faint(),
                                     );
                                     if resp.hovered() {
                                         state.palette_index = idx;
@@ -398,13 +442,13 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut UiState) -> Option<Palette
                         ui.label(
                             egui::RichText::new("↑↓ Navigate  ·  Enter Open  ·  Esc Close")
                                 .font(theme::sans(10.5))
-                                .color(theme::FAINT),
+                                .color(theme::faint()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
-                                egui::RichText::new(format!("{} results", build_hits(snap, state).len()))
+                                egui::RichText::new(format!("{hit_count} results"))
                                     .font(theme::sans(10.5))
-                                    .color(theme::FAINT),
+                                    .color(theme::faint()),
                             );
                         });
                     });
@@ -420,7 +464,7 @@ mod tests {
     use crate::preview::PreviewBackend;
 
     #[test]
-    fn palette_finds_devices_flows_findings_and_actions() {
+    fn palette_finds_devices_flows_findings_patterns_and_actions() {
         let backend = PreviewBackend::new();
         let snap = backend.snapshot();
         let mut state = UiState { palette_query: "ipc-001".to_owned(), ..Default::default() };
@@ -430,9 +474,13 @@ mod tests {
         state.palette_query = "report".to_owned();
         let hits = build_hits(&snap, &state);
         assert!(hits.iter().any(|h| h.action == PaletteAction::ExportReport));
+        state.palette_query = "theme".to_owned();
+        let hits = build_hits(&snap, &state);
+        assert!(hits.iter().any(|h| h.action == PaletteAction::CycleTheme));
         state.palette_query = "netflix".to_owned();
         let hits = build_hits(&snap, &state);
         assert!(hits.iter().any(|h| h.kind == "FLOW"));
+        assert!(hits.iter().any(|h| h.kind == "PATTERN"));
     }
 
     #[test]

@@ -117,6 +117,7 @@ fn sample_quad(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn arc_points(c: Pos2, s: f32, cx: f32, cy: f32, r: f32, a0_deg: f32, a1_deg: f32, steps: usize) -> Vec<Pos2> {
     (0..=steps)
         .map(|i| {
@@ -156,12 +157,19 @@ fn motion_params(m: MarkMotion) -> (f32, f32, f32, f32) {
 /// `draw_logo_mark` paints exactly this list, and the geometry test walks the
 /// same shapes so a moved component cannot drift outside the unit box.
 fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
-    let bone = theme::TEXT;
-    let bone_hi = egui::Color32::from_rgb(0xF7, 0xFB, 0xF7);
-    let bone_soft = egui::Color32::from_rgb(0xDD, 0xE7, 0xDD);
-    let ink = theme::BG;
-    let rim = theme::BORDER;
-    let signal = theme::ACCENT;
+    // Panda face always stays crisp ivory/sumi regardless of light/dark chrome,
+    // while signal-node eyes adapt cleanly to the active theme accent.
+    let bone = egui::Color32::from_rgb(0xF3, 0xEF, 0xE9);
+    let bone_hi = egui::Color32::from_rgb(0xFB, 0xF9, 0xF6);
+    let bone_soft = egui::Color32::from_rgb(0xE3, 0xDD, 0xD4);
+    let muzzle = egui::Color32::from_rgb(0xFA, 0xF7, 0xF2);
+    let ink = egui::Color32::from_rgb(0x13, 0x10, 0x15);
+    let rim = egui::Color32::from_rgb(0x43, 0x3A, 0x4B);
+    let signal = if theme::is_light() {
+        theme::OBSIDIAN.accent
+    } else {
+        theme::accent()
+    };
     let size = s * 32.0;
     let detailed = size >= 22.0;
     let animate = motion.live && size >= 20.0;
@@ -189,9 +197,9 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
     // Subtle live radar arc near right ear when actively capturing.
     if animate {
         let arc_col = if motion.alert {
-            theme::alpha(theme::CRITICAL, (95.0 + 115.0 * pulse) as u8)
+            theme::alpha(theme::critical(), (95.0 + 115.0 * pulse) as u8)
         } else {
-            theme::alpha(signal, (80.0 + 120.0 * pulse) as u8)
+            theme::alpha(theme::accent(), (80.0 + 120.0 * pulse) as u8)
         };
         let phase = (motion.time * 1.45).sin() as f32 * 0.5 + 0.5;
         let arc_start = 285.0 + 42.0 * phase;
@@ -222,6 +230,13 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
         sample_cubic(&mut jaw, c, s, (25.1, 22.8), (22.6, 24.1), (19.4, 24.6), (16.0, 24.6), 4);
         sample_cubic(&mut jaw, c, s, (16.0, 24.6), (12.6, 24.6), (9.4, 24.1), (6.9, 22.8), 4);
         shapes.push(Shape::convex_polygon(jaw, bone_soft, Stroke::NONE));
+        // Subtle upper crown highlight + muzzle cushion matching SVG masters.
+        let mut crown = Vec::with_capacity(12);
+        sample_cubic(&mut crown, c, s, (7.4, 8.8), (10.2, 6.2), (13.2, 5.6), (16.0, 5.6), 4);
+        sample_cubic(&mut crown, c, s, (16.0, 5.6), (18.8, 5.6), (21.8, 6.2), (24.6, 8.8), 4);
+        sample_cubic(&mut crown, c, s, (24.6, 8.8), (21.4, 7.1), (18.6, 6.8), (16.0, 6.8), 4);
+        sample_cubic(&mut crown, c, s, (16.0, 6.8), (13.4, 6.8), (10.6, 7.1), (7.4, 8.8), 4);
+        shapes.push(Shape::convex_polygon(crown, theme::alpha(bone_hi, 210), Stroke::NONE));
     }
 
     // Sculpted angled eye patches (calm +/-15 deg slant).
@@ -264,6 +279,16 @@ fn mark_shapes(c: Pos2, s: f32, motion: MarkMotion) -> Vec<Shape> {
                 bone_hi,
             ));
         }
+    }
+
+    if detailed {
+        // Crisp muzzle cushion (ellipse sampled on the 32-unit grid).
+        let mut mpts = Vec::with_capacity(16);
+        for k in 0..16 {
+            let a = (k as f32 / 16.0) * std::f32::consts::TAU;
+            mpts.push(p(c, s, 16.0 + 4.9 * a.cos(), 21.5 + 2.9 * a.sin()));
+        }
+        shapes.push(Shape::convex_polygon(mpts, muzzle, Stroke::NONE));
     }
 
     // Rounded button nose with subtle bevel highlight.
@@ -421,6 +446,7 @@ mod tests {
 
     #[test]
     fn brand_tokens_match_the_logo_master() {
-        assert_eq!(theme::ACCENT, Color32::from_rgb(0xC8, 0xFF, 0x4D));
+        assert_eq!(theme::OBSIDIAN.accent, Color32::from_rgb(0xD8, 0xF2, 0x5A));
+        assert_eq!(theme::OBSIDIAN.bg, Color32::from_rgb(0x13, 0x10, 0x15));
     }
 }

@@ -77,6 +77,16 @@ pub struct GuiOptions {
     pub initial_query: Option<String>,
     /// Shown in a dismissible banner, e.g. after live capture fell back to demo.
     pub startup_notice: Option<String>,
+    /// Optional theme override (`obsidian`, `alabaster`, `high-contrast`).
+    pub theme_override: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OverviewChartMode {
+    #[default]
+    Throughput,
+    Classes,
+    Packets,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -225,7 +235,6 @@ impl View {
     }
 }
 
-#[derive(Default)]
 pub struct UiState {
     pub view: View,
     pub selected_device: Option<Ipv4Addr>,
@@ -245,13 +254,17 @@ pub struct UiState {
     pub startup_notice: Option<String>,
     pub selected_finding: Option<String>,
     pub selected_pattern: Option<String>,
-    pub overview_stacked: bool,
+    pub pattern_search: String,
+    pub pattern_rhythm: Option<String>,
+    pub focus_pattern_search: bool,
+    pub overview_chart: OverviewChartMode,
     pub selected_event: Option<String>,
     pub timeline_lens: TimelineLens,
     pub timeline_device: Option<Ipv4Addr>,
     pub threat_search: String,
     pub threat_severity: Option<Severity>,
     pub show_muted_findings: bool,
+    pub show_resolved_findings: bool,
     pub focus_threat_search: bool,
     pub profile: Profile,
     pub rename_device: Option<(Ipv4Addr, String)>,
@@ -263,6 +276,53 @@ pub struct UiState {
     pub help_open: bool,
     pub paused: bool,
     pub toast: Option<(String, Instant)>,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            view: View::default(),
+            selected_device: None,
+            device_search: String::new(),
+            device_filter: None,
+            device_sort: DeviceSort::default(),
+            traffic_search: String::new(),
+            traffic_class: None,
+            traffic_sort: TrafficSort::Rate,
+            traffic_sort_desc: true,
+            traffic_scope: TrafficScope::All,
+            selected_flow: None,
+            focus_device_search: false,
+            focus_traffic_search: false,
+            error_dismissed: false,
+            notice_dismissed: false,
+            startup_notice: None,
+            selected_finding: None,
+            selected_pattern: None,
+            pattern_search: String::new(),
+            pattern_rhythm: None,
+            focus_pattern_search: false,
+            overview_chart: OverviewChartMode::Throughput,
+            selected_event: None,
+            timeline_lens: TimelineLens::All,
+            timeline_device: None,
+            threat_search: String::new(),
+            threat_severity: None,
+            show_muted_findings: false,
+            show_resolved_findings: false,
+            focus_threat_search: false,
+            profile: Profile::default(),
+            rename_device: None,
+            rename_focus: false,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_index: 0,
+            palette_focus: false,
+            help_open: false,
+            paused: false,
+            toast: None,
+        }
+    }
 }
 
 
@@ -298,6 +358,7 @@ impl UiState {
         self.threat_search.clear();
         self.threat_severity = None;
         self.show_muted_findings = muted;
+        self.show_resolved_findings = false;
     }
 
     pub fn device_label(&self, d: &Device) -> String {
@@ -338,6 +399,8 @@ impl UiState {
         self.device_search.clear();
         self.traffic_search.clear();
         self.threat_search.clear();
+        self.pattern_search.clear();
+        self.pattern_rhythm = None;
         self.device_filter = None;
         self.traffic_class = None;
         self.traffic_scope = TrafficScope::All;
@@ -345,6 +408,14 @@ impl UiState {
         self.timeline_device = None;
         self.threat_severity = None;
         self.show_muted_findings = false;
+        self.show_resolved_findings = false;
+    }
+
+    pub fn open_pattern(&mut self, id: String) {
+        self.selected_pattern = Some(id);
+        self.pattern_search.clear();
+        self.pattern_rhythm = None;
+        self.view = View::Patterns;
     }
 }
 
@@ -379,6 +450,11 @@ impl App {
     ) -> Self {
         let snap = backend.snapshot();
         let profile = Profile::load();
+        let active_theme = options
+            .theme_override
+            .as_deref()
+            .unwrap_or_else(|| profile.theme_name());
+        theme::set_mode(theme::ThemeMode::from_name(active_theme));
         let mut state = UiState {
             view: View::from_index(options.start_view.unwrap_or(0)),
             startup_notice: options.startup_notice.clone(),
@@ -586,11 +662,14 @@ impl App {
             let has_filters = !self.state.device_search.is_empty()
                 || !self.state.traffic_search.is_empty()
                 || !self.state.threat_search.is_empty()
+                || !self.state.pattern_search.is_empty()
+                || self.state.pattern_rhythm.is_some()
                 || self.state.device_filter.is_some()
                 || self.state.traffic_class.is_some()
                 || self.state.traffic_scope != TrafficScope::All
                 || self.state.threat_severity.is_some()
                 || self.state.show_muted_findings
+                || self.state.show_resolved_findings
                 || self.state.timeline_lens != TimelineLens::All
                 || self.state.timeline_device.is_some();
             if self.state.selected_flow.is_some() {
@@ -642,11 +721,19 @@ impl App {
             self.state.toast("Network scan started");
             self.last_fetch = Instant::now() - Duration::from_secs(1);
         }
+        if ctx.input(|i| i.key_pressed(Key::T)) {
+            let next = self.state.profile.toggle_theme();
+            let mode = theme::ThemeMode::from_name(next);
+            theme::set_mode(mode);
+            theme::apply_style(ctx);
+            self.state.toast(format!("Theme · {}", mode.label()));
+        }
         if ctx.input(|i| i.key_pressed(Key::Slash)) {
             match self.state.view {
                 View::Traffic => self.state.focus_traffic_search = true,
                 View::Devices => self.state.focus_device_search = true,
                 View::Threats => self.state.focus_threat_search = true,
+                View::Patterns => self.state.focus_pattern_search = true,
                 _ => {
                     self.state.view = View::Devices;
                     self.state.focus_device_search = true;
@@ -665,6 +752,14 @@ impl App {
             OpenFinding(id) => {
                 let muted = self.state.finding_muted(&id);
                 self.state.open_finding(id, muted);
+            }
+            OpenPattern(id) => self.state.open_pattern(id),
+            CycleTheme => {
+                let next = self.state.profile.toggle_theme();
+                let mode = theme::ThemeMode::from_name(next);
+                theme::set_mode(mode);
+                theme::apply_style(ctx);
+                self.state.toast(format!("Theme · {}", mode.label()));
             }
             Scan => {
                 if self.snap.scan.running {
@@ -946,8 +1041,19 @@ impl eframe::App for App {
         /* Paused with nothing animated: no repaint loop; egui redraws on input. */
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Headless --screenshot runs under Xvfb start with the root cursor
+        // parked at center-screen; suppress synthetic pointer events so hover
+        // tooltips and stray row highlights never bake into captures.
+        if self.shot.is_some() {
+            raw_input
+                .events
+                .retain(|e| !matches!(e, egui::Event::PointerMoved(_)));
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        let c = theme::BG;
+        let c = theme::bg();
         [
             c.r() as f32 / 255.0,
             c.g() as f32 / 255.0,
@@ -1064,7 +1170,7 @@ pub fn run_gui(backend: Box<dyn Backend>, options: GuiOptions) -> eframe::Result
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("NETWORKPANDA — network intelligence")
+        .with_title("networkpanda — local network intelligence")
         .with_app_id("networkpanda")
         .with_inner_size(size)
         .with_min_inner_size([800.0, 600.0]);
@@ -1307,6 +1413,34 @@ mod auto_scan_tests {
         let ctx = egui::Context::default();
         app.execute_action(palette::PaletteAction::CancelScan, &ctx);
         assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn clear_filters_resets_resolved_muted_and_pattern_state() {
+        let mut state = UiState {
+            show_resolved_findings: true,
+            show_muted_findings: true,
+            pattern_search: "netflix".to_owned(),
+            pattern_rhythm: Some("streaming".to_owned()),
+            threat_search: "dropzone".to_owned(),
+            ..Default::default()
+        };
+        state.clear_filters();
+        assert!(!state.show_resolved_findings);
+        assert!(!state.show_muted_findings);
+        assert!(state.pattern_search.is_empty());
+        assert!(state.pattern_rhythm.is_none());
+        assert!(state.threat_search.is_empty());
+
+        let mut s2 = UiState {
+            show_resolved_findings: true,
+            threat_search: "x".to_owned(),
+            ..Default::default()
+        };
+        s2.open_finding("f1".to_owned(), false);
+        assert!(!s2.show_resolved_findings);
+        assert!(s2.threat_search.is_empty());
+        assert_eq!(s2.view, View::Threats);
     }
 }
 

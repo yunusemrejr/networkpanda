@@ -1,12 +1,12 @@
 //! Timeline: one chronological story of findings, device activity and scans.
 //! Selecting an event opens a brief with lifecycle, risk trend and jump actions.
 
-use crate::gui::{theme, widgets as w, TimelineLens, UiState};
+use crate::gui::{charts, theme, widgets as w, TimelineLens, UiState};
 #[cfg(test)]
 use crate::gui::View;
 use eframe::egui::{
-    self, Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Sense, Stroke,
-    Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Painter, Pos2, Rect,
+    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use np_core::model::{Device, EventItem, Finding, Snapshot};
 use std::net::Ipv4Addr;
@@ -52,20 +52,62 @@ fn matches_lens(ev: &EventItem, lens: TimelineLens) -> bool {
     }
 }
 
+fn filtered_events(
+    snap: &Snapshot,
+    lens: TimelineLens,
+    device: Option<Ipv4Addr>,
+) -> Vec<&EventItem> {
+    let mut events: Vec<&EventItem> = snap
+        .events
+        .iter()
+        .filter(|ev| matches_lens(ev, lens) && matches_device(ev, device))
+        .collect();
+    events.sort_by(|a, b| {
+        b.t.partial_cmp(&a.t)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
+    });
+    events
+}
+
 fn event_color(ev: &EventItem) -> Color32 {
     if ev.kind == "resolved" {
-        return theme::OK;
+        return theme::ok();
     }
     if ev.finding_id.is_some() {
         return theme::severity_color(ev.severity);
     }
     match ev.kind.as_str() {
-        "scan" => theme::FILE,
-        "device" => theme::INFO,
-        "streaming" => theme::UPLOAD,
-        "remote" => theme::HIGH,
-        "iot" => theme::ACCENT,
+        "scan" => theme::file(),
+        "device" => theme::info(),
+        "streaming" => theme::upload(),
+        "remote" => theme::high(),
+        "iot" => theme::accent(),
         _ => theme::severity_color(ev.severity),
+    }
+}
+
+fn risk_delta_style(delta: f32) -> (String, Color32, bool) {
+    if delta.abs() < 0.05 {
+        ("steady".to_owned(), theme::faint(), false)
+    } else if delta > 0.0 {
+        (format!("+{delta:.1}"), theme::warn(), true)
+    } else {
+        (format!("-{:.1}", delta.abs()), theme::ok(), true)
+    }
+}
+
+fn risk_chart_height(avail_h: f32, has_finding: bool, compact: bool) -> Option<f32> {
+    if !compact && avail_h >= if has_finding { 290.0 } else { 200.0 } {
+        Some(82.0)
+    } else if !compact && avail_h >= if has_finding { 220.0 } else { 150.0 } {
+        Some(74.0)
+    } else if avail_h >= if has_finding { 185.0 } else { 125.0 } {
+        Some(60.0)
+    } else if avail_h >= 118.0 {
+        Some(48.0)
+    } else {
+        None
     }
 }
 
@@ -143,27 +185,27 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         (
             TimelineLens::All,
             format!("All {}", counts(TimelineLens::All)),
-            theme::ACCENT,
+            theme::accent(),
         ),
         (
             TimelineLens::Threats,
             format!("Threats {}", counts(TimelineLens::Threats)),
-            theme::HIGH,
+            theme::high(),
         ),
         (
             TimelineLens::Devices,
             format!("Devices {}", counts(TimelineLens::Devices)),
-            theme::INFO,
+            theme::info(),
         ),
         (
             TimelineLens::Scans,
             format!("Scans {}", counts(TimelineLens::Scans)),
-            theme::FILE,
+            theme::file(),
         ),
         (
             TimelineLens::Resolved,
             format!("Resolved {}", counts(TimelineLens::Resolved)),
-            theme::OK,
+            theme::ok(),
         ),
     ];
     ui.scope_builder(
@@ -178,7 +220,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     &label,
                     col,
                     state.timeline_lens == lens,
-                    lens != TimelineLens::All,
+                    false,
                     None,
                 );
                 if resp.clicked() {
@@ -204,67 +246,88 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::RIGHT_CENTER,
             summary,
             summary_font,
-            theme::FAINT,
+            theme::faint(),
         );
     }
 
     // ---- Device filter bar (present after "Timeline" from a device) ----
     let mut clear_device_filter = false;
+    let mut cursor_y = area.top() + lens_h + 8.0;
     if let Some(ip) = device_filter {
-        let frect = Rect::from_min_size(
-            Pos2::new(area.left(), area.top() + lens_h + 6.0),
-            Vec2::new(area.width(), 24.0),
-        );
+        let frect = Rect::from_min_size(Pos2::new(area.left(), cursor_y), Vec2::new(area.width(), 24.0));
         let resp = ui.interact(
             frect,
             ui.scope_id().with("tl-device-filter"),
             Sense::click(),
         );
         let hov = resp.hovered();
-        painter.rect_filled(frect, egui::CornerRadius::same(3), theme::PANEL);
+        painter.rect_filled(frect, CornerRadius::same(2), theme::panel());
+        painter.rect_filled(
+            frect,
+            CornerRadius::same(2),
+            theme::alpha(
+                theme::accent(),
+                if hov {
+                    if theme::is_light() { 26 } else { 22 }
+                } else if theme::is_light() {
+                    16
+                } else {
+                    12
+                },
+            ),
+        );
         painter.rect_stroke(
             frect,
-            egui::CornerRadius::same(3),
+            CornerRadius::same(2),
             Stroke::new(
                 1.0,
                 if hov {
-                    theme::alpha(theme::ACCENT, 180)
+                    theme::accent()
                 } else {
-                    theme::BORDER
+                    theme::alpha(theme::accent(), 145)
                 },
             ),
-            egui::StrokeKind::Inside,
-        );
-        painter.rect_filled(
-            Rect::from_min_size(
-                Pos2::new(frect.left(), frect.top() + 2.0),
-                Vec2::new(2.0, frect.height() - 4.0),
-            ),
-            egui::CornerRadius::ZERO,
-            theme::ACCENT,
+            StrokeKind::Inside,
         );
         let device = snap.devices.iter().find(|d| d.ip == ip);
         let name = device
             .map(|d| state.device_label(d))
             .unwrap_or_else(|| ip.to_string());
-        let prefix = format!("Device timeline · {} · {}", name, ip);
         let clear_label = "Show all devices";
-        let clear_font = theme::sans_md(10.0);
+        let clear_font = theme::sans_md(10.5);
         let cw = w::measure(&painter, clear_label, &clear_font);
+        let ip_str = ip.to_string();
         let text_font = theme::sans_md(11.0);
+        let ip_font = theme::data(10.5);
+        let prefix = if name == ip_str {
+            "Device timeline · ".to_owned()
+        } else {
+            format!("Device timeline · {name} · ")
+        };
+        let ip_w = w::measure(&painter, &ip_str, &ip_font);
+        let max_prefix_w = (frect.width() - cw - ip_w - 34.0).max(40.0);
+        let fitted_prefix = w::fit_text(&painter, &prefix, &text_font, max_prefix_w);
+        let pw = w::measure(&painter, &fitted_prefix, &text_font);
         painter.text(
             Pos2::new(frect.left() + 10.0, frect.center().y),
             Align2::LEFT_CENTER,
-            w::fit_text(&painter, &prefix, &text_font, (frect.width() - cw - 40.0).max(60.0)),
+            &fitted_prefix,
             text_font,
-            theme::TEXT,
+            theme::text(),
+        );
+        painter.text(
+            Pos2::new(frect.left() + 10.0 + pw, frect.center().y),
+            Align2::LEFT_CENTER,
+            &ip_str,
+            ip_font,
+            theme::dim(),
         );
         painter.text(
             Pos2::new(frect.right() - 10.0, frect.center().y),
             Align2::RIGHT_CENTER,
             clear_label,
             clear_font,
-            if hov { theme::ACCENT } else { theme::DIM },
+            if hov { theme::accent() } else { theme::dim() },
         );
         if hov {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -272,14 +335,101 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         if resp.clicked() {
             clear_device_filter = true;
         }
+        cursor_y += 30.0;
     }
     if clear_device_filter {
         state.timeline_device = None;
         state.selected_event = None;
     }
 
+    // ---- Filtered event stream ----
+    let events = filtered_events(snap, state.timeline_lens, state.timeline_device);
+
+    // ---- Chronological event density strip ----
+    if area.height() >= 250.0 {
+        let strip_h = 24.0;
+        let strip_band = Rect::from_min_size(
+            Pos2::new(area.left(), cursor_y),
+            Vec2::new(area.width(), strip_h),
+        );
+        let lbl = "Event density";
+        let lbl_font = theme::sans_md(10.5);
+        let lbl_w = w::measure(&painter, lbl, &lbl_font);
+        painter.text(
+            Pos2::new(strip_band.left(), strip_band.center().y),
+            Align2::LEFT_CENTER,
+            lbl,
+            lbl_font,
+            theme::dim(),
+        );
+        let show_legend = area.width() >= 620.0;
+        let legend_w = if show_legend { 134.0 } else { 0.0 };
+        let strip_left = strip_band.left() + lbl_w + 12.0;
+        let strip_right = strip_band.right() - legend_w;
+        if strip_right - strip_left >= 120.0 {
+            let strip_rect = Rect::from_min_max(
+                Pos2::new(strip_left, strip_band.top()),
+                Pos2::new(strip_right, strip_band.bottom()),
+            );
+            if events.is_empty() {
+                painter.rect_filled(strip_rect, CornerRadius::same(2), theme::deep());
+                painter.rect_stroke(
+                    strip_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, theme::alpha(theme::border(), 140)),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    strip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "No events in current filter",
+                    theme::sans(10.0),
+                    theme::faint(),
+                );
+            } else {
+                let owned_events: Vec<EventItem> = events.iter().map(|e| (*e).clone()).collect();
+                charts::timeline_density_strip(&painter, strip_rect, &owned_events, snap.now);
+            }
+        }
+        if show_legend {
+            let cy = strip_band.center().y;
+            let leg_font = theme::sans(10.0);
+            let act_lbl = "Activity";
+            let thr_lbl = "Threats";
+            let act_w = w::measure(&painter, act_lbl, &leg_font);
+            let thr_w = w::measure(&painter, thr_lbl, &leg_font);
+            let act_x = strip_band.right() - act_w;
+            painter.text(
+                Pos2::new(act_x, cy),
+                Align2::LEFT_CENTER,
+                act_lbl,
+                leg_font.clone(),
+                theme::dim(),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(act_x - 10.0, cy - 3.0), Vec2::new(6.0, 6.0)),
+                CornerRadius::same(1),
+                theme::alpha(theme::info(), 190),
+            );
+            let thr_x = act_x - 20.0 - thr_w;
+            painter.text(
+                Pos2::new(thr_x, cy),
+                Align2::LEFT_CENTER,
+                thr_lbl,
+                leg_font,
+                theme::dim(),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(thr_x - 10.0, cy - 3.0), Vec2::new(6.0, 6.0)),
+                CornerRadius::same(1),
+                theme::critical(),
+            );
+        }
+        cursor_y += strip_h + 10.0;
+    }
+
     // ---- Columns ----
-    let top = area.top() + lens_h + 12.0 + if device_filter.is_some() { 30.0 } else { 0.0 };
+    let top = cursor_y;
     let body_h = (area.bottom() - top).max(120.0);
     let compact = area.width() < 760.0;
     let gap = if compact { 14.0 } else { 24.0 };
@@ -294,19 +444,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         Vec2::new(area.width() - left_w - gap, body_h),
     );
 
-    // ---- Event stream ----
-    let mut events: Vec<&EventItem> = snap
-        .events
-        .iter()
-        .filter(|ev| matches_lens(ev, state.timeline_lens) && matches_device(ev, device_filter))
-        .collect();
-    events.sort_by(|a, b| {
-        b.t.partial_cmp(&a.t)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
-    });
-
-    let header_meta = if device_filter.is_some() {
+    let header_meta = if state.timeline_device.is_some() {
         format!("{} for device · {} total", events.len(), snap.events.len())
     } else {
         format!("{} shown · {} total", events.len(), snap.events.len())
@@ -316,13 +454,17 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         list_rect,
         "Activity timeline",
         Some(&header_meta),
-        theme::ACCENT,
+        theme::accent(),
     );
     if l_content.width() < 120.0 || l_content.height() < 60.0 {
         return;
     }
 
-    let selected_key = state.selected_event.clone();
+    let selected_key = state
+        .selected_event
+        .clone()
+        .filter(|k| events.iter().any(|ev| event_key(ev) == *k))
+        .or_else(|| events.first().map(|ev| event_key(ev)));
     let mut pick_event: Option<String> = None;
     if events.is_empty() {
         let c = l_content.center();
@@ -342,7 +484,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::CENTER_CENTER,
             empty_title,
             theme::sans_sb(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         painter.text(
             Pos2::new(c.x, c.y + 16.0),
@@ -354,7 +496,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 l_content.width() - 20.0,
             ),
             theme::sans(11.5),
-            theme::FAINT,
+            theme::faint(),
         );
     } else {
         let list_painter = painter.with_clip_rect(l_content);
@@ -381,66 +523,86 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                             if selected {
                                 list_painter.rect_filled(
                                     row,
-                                    egui::CornerRadius::ZERO,
-                                    theme::alpha(col, 16),
+                                    CornerRadius::ZERO,
+                                    theme::alpha(col, if theme::is_light() { 24 } else { 18 }),
                                 );
-                                list_painter.rect_filled(
-                                    Rect::from_min_size(row.min, Vec2::new(2.0, row.height())),
-                                    egui::CornerRadius::ZERO,
-                                    col,
+                                list_painter.rect_stroke(
+                                    row,
+                                    CornerRadius::ZERO,
+                                    Stroke::new(1.0, theme::alpha(col, 150)),
+                                    StrokeKind::Inside,
                                 );
                             } else if hovered {
                                 list_painter.rect_filled(
                                     row,
-                                    egui::CornerRadius::ZERO,
-                                    theme::alpha(theme::DEEP, 180),
+                                    CornerRadius::ZERO,
+                                    theme::alpha(theme::raised(), 150),
                                 );
                             }
 
-                            // Time gutter.
-                            let time_x = row.left() + 6.0;
+                            // Time gutter (fixed-width data font).
+                            let time_x = row.left() + 8.0;
                             list_painter.text(
                                 Pos2::new(time_x, row.top() + 20.0),
                                 Align2::LEFT_CENTER,
                                 w::utc_hms(ev.t),
-                                theme::sans_md(10.5),
-                                if selected { theme::TEXT } else { theme::DIM },
+                                if selected {
+                                    theme::data_md(10.5)
+                                } else {
+                                    theme::data(10.5)
+                                },
+                                if selected { theme::text() } else { theme::dim() },
                             );
                             list_painter.text(
                                 Pos2::new(time_x, row.top() + 38.0),
                                 Align2::LEFT_CENTER,
                                 w::age_from(ev.t, snap.now),
-                                theme::sans(10.0),
-                                theme::FAINT,
+                                theme::data(10.0),
+                                theme::faint(),
                             );
 
-                            // Rail + marker.
+                            // Hairline rail + flat geometric tick / threat diamond.
                             let rail_x = row.left() + 92.0;
                             list_painter.line_segment(
                                 [
                                     Pos2::new(rail_x, row.top()),
                                     Pos2::new(rail_x, row.bottom()),
                                 ],
-                                Stroke::new(1.0, theme::alpha(theme::BORDER, 150)),
+                                Stroke::new(1.0, theme::alpha(theme::border(), 150)),
                             );
                             let cy = row.top() + 28.0;
-                            if selected {
-                                list_painter.circle_stroke(
-                                    Pos2::new(rail_x, cy),
-                                    7.0,
-                                    Stroke::new(1.0, theme::alpha(col, 150)),
+                            if is_threat_event(ev) {
+                                let r = 2.8_f32;
+                                list_painter.add(Shape::convex_polygon(
+                                    vec![
+                                        Pos2::new(rail_x, cy - r),
+                                        Pos2::new(rail_x + r, cy),
+                                        Pos2::new(rail_x, cy + r),
+                                        Pos2::new(rail_x - r, cy),
+                                    ],
+                                    col,
+                                    Stroke::NONE,
+                                ));
+                                list_painter.rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(rail_x + r + 1.0, cy - 1.0),
+                                        Vec2::new(if selected { 7.0 } else { 5.0 }, 2.0),
+                                    ),
+                                    CornerRadius::ZERO,
+                                    col,
                                 );
-                            }
-                            list_painter.circle_filled(Pos2::new(rail_x, cy), 4.0, col);
-                            if ev.kind == "resolved" {
-                                list_painter.circle_stroke(
-                                    Pos2::new(rail_x, cy),
-                                    6.0,
-                                    Stroke::new(1.0, theme::alpha(col, 120)),
+                            } else {
+                                list_painter.rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(rail_x, cy - 1.0),
+                                        Vec2::new(if selected { 9.0 } else { 6.0 }, 2.0),
+                                    ),
+                                    CornerRadius::ZERO,
+                                    col,
                                 );
                             }
 
-                            // Event copy.
+                            // Event copy (proportional UI type).
                             let text_x = rail_x + 18.0;
                             let text_w = (row.right() - text_x - 10.0).max(60.0);
                             let kind_label = title_case(&ev.kind);
@@ -472,7 +634,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 Align2::LEFT_CENTER,
                                 w::fit_text(&list_painter, &ev.text, &theme::sans_sb(12.0), text_w),
                                 theme::sans_sb(12.0),
-                                if selected { theme::TEXT } else { theme::DIM },
+                                if selected { theme::text() } else { theme::dim() },
                             );
                             let dev = ev
                                 .device_ip
@@ -503,15 +665,17 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                                 Align2::LEFT_CENTER,
                                 w::fit_text(&list_painter, &meta, &theme::sans(10.5), text_w),
                                 theme::sans(10.5),
-                                theme::FAINT,
+                                theme::faint(),
                             );
-                            list_painter.line_segment(
-                                [
-                                    Pos2::new(row.left(), row.bottom()),
-                                    Pos2::new(row.right(), row.bottom()),
-                                ],
-                                Stroke::new(1.0, theme::alpha(theme::BORDER, 140)),
-                            );
+                            if !selected {
+                                list_painter.line_segment(
+                                    [
+                                        Pos2::new(row.left(), row.bottom()),
+                                        Pos2::new(row.right(), row.bottom()),
+                                    ],
+                                    Stroke::new(1.0, theme::alpha(theme::border(), 140)),
+                                );
+                            }
                             if resp.clicked() {
                                 pick_event = Some(key);
                             }
@@ -543,7 +707,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             detail_rect,
             "Incident brief",
             Some("no selection"),
-            theme::FAINT,
+            theme::faint(),
         );
         if content.width() < 120.0 || content.height() < 80.0 {
             return;
@@ -554,7 +718,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::CENTER_CENTER,
             "Nothing to inspect",
             theme::sans_sb(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         painter.text(
             Pos2::new(c.x, c.y + 10.0),
@@ -566,7 +730,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 content.width() - 20.0,
             ),
             theme::sans(11.5),
-            theme::FAINT,
+            theme::faint(),
         );
         return;
     };
@@ -634,7 +798,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         col,
     );
     let time_txt = format!("{} UTC", w::utc_hms(ev.t));
-    let time_font = theme::sans(10.5);
+    let time_font = theme::data(10.5);
     let time_w = w::measure(&painter, &time_txt, &time_font);
     if left + 120.0 + time_w < right {
         painter.text(
@@ -642,7 +806,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::RIGHT_CENTER,
             time_txt,
             time_font,
-            theme::FAINT,
+            theme::faint(),
         );
     }
     y += 22.0;
@@ -657,11 +821,11 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         &painter,
         &headline,
         theme::display(if compact { 17.5 } else { 20.0 }),
-        theme::TEXT,
+        theme::text(),
         width,
     );
     let title_h = title_galley.size().y;
-    painter.galley(Pos2::new(left, y), title_galley, theme::TEXT);
+    painter.galley(Pos2::new(left, y), title_galley, theme::text());
     y += title_h + 8.0;
 
     // Entity + lifecycle line.
@@ -694,67 +858,57 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         Align2::LEFT_CENTER,
         w::fit_text(&painter, &meta, &theme::sans_md(11.5), width),
         theme::sans_md(11.5),
-        theme::DIM,
+        theme::dim(),
     );
     y += 22.0;
 
-    // Risk trajectory for the linked device.
+    // Calibrated 0–100 risk trajectory for the linked device.
     if let Some(d) = linked_device {
         if d.risk_history.len() >= 2 && y + 26.0 < text_bottom {
             let rcol = theme::risk_color(d.risk_level);
-            let delta_txt = if d.risk_delta.abs() < 0.05 {
-                "steady".to_owned()
-            } else if d.risk_delta > 0.0 {
-                format!("+{:.1}", d.risk_delta)
-            } else {
-                format!("-{:.1}", d.risk_delta.abs())
-            };
-            let delta_col = if d.risk_delta > 0.05 {
-                theme::WARN
-            } else if d.risk_delta < -0.05 {
-                theme::OK
-            } else {
-                theme::FAINT
-            };
-            let risk_txt = format!("Risk {:.0}", d.risk.clamp(0.0, 100.0));
+            let (delta_txt, delta_col, _) = risk_delta_style(d.risk_delta);
+            let risk_txt = format!("Risk {:.0}/100", d.risk.clamp(0.0, 100.0));
             painter.text(
                 Pos2::new(left, y + 8.0),
                 Align2::LEFT_CENTER,
                 &risk_txt,
-                theme::sans_md(10.5),
+                theme::data_md(10.5),
                 rcol,
             );
-            let rw = w::measure(&painter, &risk_txt, &theme::sans_md(10.5));
+            let rw = w::measure(&painter, &risk_txt, &theme::data_md(10.5));
             painter.text(
                 Pos2::new(left + rw + 8.0, y + 8.0),
                 Align2::LEFT_CENTER,
                 delta_txt,
-                theme::sans_md(10.5),
+                theme::data(10.0),
                 delta_col,
             );
-            let spark_left = left + 150.0;
-            if right - spark_left > 70.0 {
-                let spark = Rect::from_min_size(
-                    Pos2::new(spark_left, y + 1.0),
-                    Vec2::new(right - spark_left, 15.0),
+            painter.text(
+                Pos2::new(right, y + 8.0),
+                Align2::RIGHT_CENTER,
+                "5m risk trend",
+                theme::sans(9.5),
+                theme::faint(),
+            );
+            y += 20.0;
+            if let Some(ch) = risk_chart_height(text_bottom - y, finding.is_some(), compact) {
+                let chart_rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ch));
+                charts::risk_trajectory_chart(
+                    ui,
+                    &painter,
+                    chart_rect,
+                    &d.risk_history,
+                    rcol,
+                    "tl-risk-chart",
                 );
-                w::sparkline(&painter, spark, &d.risk_history, rcol);
-                // Baseline for context.
-                painter.line_segment(
-                    [
-                        Pos2::new(spark.left(), spark.bottom() + 0.5),
-                        Pos2::new(spark.right(), spark.bottom() + 0.5),
-                    ],
-                    Stroke::new(1.0, theme::alpha(theme::BORDER, 140)),
-                );
+                y += ch + 8.0;
             }
-            y += 28.0;
         }
     }
 
     painter.line_segment(
         [Pos2::new(left, y), Pos2::new(right, y)],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     y += 14.0;
 
@@ -784,27 +938,27 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             &mut y,
             "What we observed",
             &f.detail,
-            theme::TEXT,
-            theme::FAINT,
+            theme::text(),
+            theme::faint(),
         );
         if y + 30.0 < text_bottom {
             add_section(
                 &mut y,
                 "Why it matters",
                 &f.meaning,
-                theme::DIM,
-                theme::FAINT,
+                theme::dim(),
+                theme::faint(),
             );
         }
-        if y + 56.0 < text_bottom {
+        if y + 52.0 < text_bottom {
             w::caption(&painter, Pos2::new(left, y), "What to do", sev_col);
             y += 18.0;
             let galley = w::layout_wrapped(
                 &painter,
                 &f.advice,
                 theme::sans(12.0),
-                theme::TEXT,
-                (width - 30.0).max(60.0),
+                theme::text(),
+                (width - 24.0).max(60.0),
             );
             let gh = galley.size().y;
             if y + gh + 14.0 <= text_bottom {
@@ -812,15 +966,16 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     Rect::from_min_size(Pos2::new(left, y - 3.0), Vec2::new(width, gh + 14.0));
                 painter.rect_filled(
                     box_rect,
-                    egui::CornerRadius::ZERO,
-                    theme::alpha(sev_col, 14),
+                    CornerRadius::same(2),
+                    theme::alpha(sev_col, if theme::is_light() { 18 } else { 14 }),
                 );
-                painter.rect_filled(
-                    Rect::from_min_size(Pos2::new(left, y - 3.0), Vec2::new(2.0, gh + 14.0)),
-                    egui::CornerRadius::ZERO,
-                    sev_col,
+                painter.rect_stroke(
+                    box_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, theme::alpha(sev_col, 130)),
+                    StrokeKind::Inside,
                 );
-                painter.galley(Pos2::new(left + 18.0, y + 4.0), galley, theme::TEXT);
+                painter.galley(Pos2::new(left + 12.0, y + 4.0), galley, theme::text());
             }
         }
     } else if ev.kind == "scan" {
@@ -842,7 +997,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Pos2::new(left, y),
                 &stats,
                 theme::sans(12.0),
-                theme::TEXT,
+                theme::text(),
                 width,
             ) + 14.0;
             for note in snap.scan.notes.iter().take(4) {
@@ -854,14 +1009,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                     Align2::LEFT_TOP,
                     "·",
                     theme::sans(11.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 painter.text(
                     Pos2::new(left + 16.0, y),
                     Align2::LEFT_TOP,
                     w::fit_text(&painter, note, &theme::sans(11.5), width - 16.0),
                     theme::sans(11.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 y += 22.0;
             }
@@ -875,7 +1030,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Pos2::new(left, y),
                 &text,
                 theme::sans(12.0),
-                theme::DIM,
+                theme::dim(),
                 width,
             );
         }
@@ -897,7 +1052,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Pos2::new(left, y),
             &summary,
             theme::sans(12.0),
-            theme::TEXT,
+            theme::text(),
             width,
         ) + 14.0;
         let mut facts: Vec<String> = Vec::new();
@@ -940,14 +1095,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Align2::LEFT_TOP,
                 "·",
                 theme::sans(11.5),
-                theme::DIM,
+                theme::dim(),
             );
             painter.text(
                 Pos2::new(left + 16.0, y),
                 Align2::LEFT_TOP,
                 w::fit_text(&painter, &fact, &theme::sans(11.5), width - 16.0),
                 theme::sans(11.5),
-                theme::DIM,
+                theme::dim(),
             );
             y += 22.0;
         }
@@ -956,10 +1111,10 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 y += 6.0;
                 painter.line_segment(
                     [Pos2::new(left, y), Pos2::new(right, y)],
-                    Stroke::new(1.0, theme::alpha(theme::BORDER, 160)),
+                    Stroke::new(1.0, theme::alpha(theme::border(), 160)),
                 );
                 y += 12.0;
-                w::caption(&painter, Pos2::new(left, y), "Active concern", theme::FAINT);
+                w::caption(&painter, Pos2::new(left, y), "Active concern", theme::faint());
                 y += 18.0;
                 draw_wrapped(
                     &painter,
@@ -989,7 +1144,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Pos2::new(left, y),
             context,
             theme::sans(12.0),
-            theme::DIM,
+            theme::dim(),
             width,
         );
     }
@@ -1008,14 +1163,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
         let hovered = resp.hovered();
         painter.rect_filled(
             btn,
-            egui::CornerRadius::same(2),
-            if hovered { theme::ACCENT } else { theme::PANEL },
+            CornerRadius::same(2),
+            if hovered { theme::accent_hover() } else { theme::accent() },
         );
         painter.rect_stroke(
             btn,
-            egui::CornerRadius::same(2),
-            Stroke::new(1.0, theme::ACCENT),
-            egui::StrokeKind::Inside,
+            CornerRadius::same(2),
+            Stroke::new(1.0, if hovered { theme::accent_hover() } else { theme::accent() }),
+            StrokeKind::Inside,
         );
         let label = "Open device";
         let font = theme::sans_md(11.5);
@@ -1025,7 +1180,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             Align2::LEFT_CENTER,
             label,
             font,
-            if hovered { theme::PANEL } else { theme::ACCENT },
+            theme::on_accent(),
         );
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1049,14 +1204,14 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
             let hovered = resp.hovered();
             painter.rect_filled(
                 btn,
-                egui::CornerRadius::same(2),
-                if hovered { theme::PANEL2 } else { theme::PANEL },
+                CornerRadius::same(2),
+                if hovered { theme::raised() } else { theme::panel2() },
             );
             painter.rect_stroke(
                 btn,
-                egui::CornerRadius::same(2),
-                Stroke::new(1.0, theme::alpha(theme::HIGH, 180)),
-                egui::StrokeKind::Inside,
+                CornerRadius::same(2),
+                Stroke::new(1.0, theme::alpha(theme::high(), 180)),
+                StrokeKind::Inside,
             );
             let label = "Open finding";
             let font = theme::sans_md(11.5);
@@ -1066,7 +1221,7 @@ pub fn show(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState, _time
                 Align2::LEFT_CENTER,
                 label,
                 font,
-                if hovered { theme::TEXT } else { theme::HIGH },
+                if hovered { theme::text() } else { theme::high() },
             );
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1148,6 +1303,22 @@ mod tests {
             .count();
         assert!(filtered >= 1);
         assert!(filtered < snap.events.len());
+    }
+
+    #[test]
+    fn filtered_events_orders_newest_first_and_chart_height_adapts() {
+        let snap = PreviewBackend::new().snapshot();
+        let ordered = filtered_events(&snap, TimelineLens::All, None);
+        assert_eq!(ordered.len(), snap.events.len());
+        for pair in ordered.windows(2) {
+            assert!(pair[0].t >= pair[1].t);
+        }
+        assert!(risk_chart_height(260.0, true, false).is_some());
+        assert!(risk_chart_height(80.0, true, true).is_none());
+        let (txt, _, _) = risk_delta_style(2.5);
+        assert_eq!(txt, "+2.5");
+        let (steady, _, _) = risk_delta_style(0.0);
+        assert_eq!(steady, "steady");
     }
 
 }

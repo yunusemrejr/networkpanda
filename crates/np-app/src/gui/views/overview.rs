@@ -1,4 +1,4 @@
-use crate::gui::{theme, widgets as w, UiState, View};
+use crate::gui::{charts, theme, widgets as w, OverviewChartMode, UiState, View};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
@@ -38,7 +38,7 @@ fn show_wide(
     let main_h = (area.bottom() - main_top).max(120.0);
     let gap = 28.0;
     let left_w = ((area.width() - gap) * 0.65).floor();
-    let chart_h = (main_h * 0.40).clamp(180.0, 300.0);
+    let chart_h = (main_h * 0.43).clamp(186.0, 308.0);
 
     let chart_rect =
         Rect::from_min_size(Pos2::new(area.left(), main_top), Vec2::new(left_w, chart_h));
@@ -149,10 +149,10 @@ pub(crate) fn verdict_for(
     let flagged = t.risk_critical + t.risk_suspicious;
     let (label, class, _reason) = crate::report::verdict_label(t, crit_active, high_active, active_count);
     let col = match class {
-        "critical" => theme::CRITICAL,
-        "warn" => theme::WARN,
-        "watch" => theme::ACCENT,
-        _ => theme::OK,
+        "critical" => theme::critical(),
+        "warn" => theme::warn(),
+        "watch" => theme::info(),
+        _ => theme::ok(),
     };
     let findings_word = if active_count == 1 { "finding" } else { "findings" };
     let dev_word = if t.risk_watch == 1 { "device" } else { "devices" };
@@ -289,17 +289,7 @@ fn draw_vitals(
         verdict_for(t, crit_active, high_active, active_count, &mute_note);
 
     let top = top_active_finding(snap, state);
-    let detail_line = match top {
-        Some(f) => {
-            let dev = finding_device_label(snap, state, f);
-            if dev.is_empty() || f.title.to_lowercase().contains(&dev.to_lowercase()) {
-                f.title.clone()
-            } else {
-                format!("{dev} · {}", f.title)
-            }
-        }
-        None => verdict_detail.clone(),
-    };
+    let detail_line = verdict_detail.clone();
     let action = match top {
         Some(f) => {
             let dev = finding_device_label(snap, state, f);
@@ -314,7 +304,7 @@ fn draw_vitals(
 
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     if compact {
@@ -351,7 +341,7 @@ fn draw_vitals(
                     Pos2::new(x - 10.0, rect.top() + 14.0),
                     Pos2::new(x - 10.0, rect.bottom() - 14.0),
                 ],
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, theme::border()),
             );
         }
         match i {
@@ -361,15 +351,33 @@ fn draw_vitals(
                     Align2::LEFT_CENTER,
                     "Devices",
                     theme::sans_md(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
+                let dev_val = t.devices.to_string();
+                let dev_font = theme::display(28.0);
                 painter.text(
                     Pos2::new(x, cy + 2.0),
                     Align2::LEFT_CENTER,
-                    t.devices.to_string(),
-                    theme::display(28.0),
-                    theme::TEXT,
+                    &dev_val,
+                    dev_font.clone(),
+                    theme::text(),
                 );
+                let dev_w = w::measure(painter, &dev_val, &dev_font);
+                let flow_note = if t.ipv6_packets > 0 {
+                    format!("{} flows · IPv6 {} pkts", t.flows_active, w::compact_count(t.ipv6_packets))
+                } else {
+                    format!("{} active flows", t.flows_active)
+                };
+                let flow_max = cw - dev_w - 28.0;
+                if flow_max > 56.0 {
+                    painter.text(
+                        Pos2::new(x + cw - 16.0, cy + 6.0),
+                        Align2::RIGHT_CENTER,
+                        w::fit_text(painter, &flow_note, &theme::data(10.0), flow_max),
+                        theme::data(10.0),
+                        theme::faint(),
+                    );
+                }
                 painter.text(
                     Pos2::new(x, cy + 26.0),
                     Align2::LEFT_CENTER,
@@ -385,21 +393,21 @@ fn draw_vitals(
                         cw - 16.0,
                     ),
                     theme::sans(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
             }
             1 | 2 => {
                 let (label, value, col, session, hist) = if i == 1 {
-                    ("Down", down_now, theme::ACCENT, session_down, &down_hist)
+                    ("Down", down_now, theme::download(), session_down, &down_hist)
                 } else {
-                    ("Up", up_now, theme::UPLOAD, session_up, &up_hist)
+                    ("Up", up_now, theme::upload(), session_up, &up_hist)
                 };
                 painter.text(
                     Pos2::new(x, cy - 26.0),
                     Align2::LEFT_CENTER,
                     label,
                     theme::sans_md(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 let val = w::mbps(value);
                 let val_font = theme::display(28.0);
@@ -419,7 +427,7 @@ fn draw_vitals(
                     Align2::LEFT_CENTER,
                     unit,
                     unit_font,
-                    theme::FAINT,
+                    theme::faint(),
                 );
                 let spark_w = 64.0;
                 if vw + 8.0 + uw + 18.0 + spark_w < cw - 12.0 && hist.len() >= 2 {
@@ -439,7 +447,7 @@ fn draw_vitals(
                         cw - 16.0,
                     ),
                     theme::sans(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
             }
             _ => {
@@ -448,7 +456,7 @@ fn draw_vitals(
                     Align2::LEFT_CENTER,
                     "Verdict",
                     theme::sans_md(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 let cta_font = theme::sans_sb(11.5);
                 let action_w = w::measure(painter, &action, &cta_font);
@@ -471,7 +479,7 @@ fn draw_vitals(
                     Align2::LEFT_CENTER,
                     w::fit_text(painter, &detail_line, &theme::sans(11.0), cw - 16.0),
                     theme::sans(11.0),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 draw_triage_button(
                     ui,
@@ -524,7 +532,7 @@ fn draw_vitals_compact_rows(
                     Pos2::new(x - 8.0, rect.top() + 10.0),
                     Pos2::new(x - 8.0, rect.top() + 56.0),
                 ],
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, theme::border()),
             );
         }
         match i {
@@ -534,15 +542,29 @@ fn draw_vitals_compact_rows(
                     Align2::LEFT_CENTER,
                     "Devices",
                     theme::sans_md(10.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
+                let dev_val = t.devices.to_string();
+                let dev_font = theme::display(23.0);
                 painter.text(
                     Pos2::new(x, value_y),
                     Align2::LEFT_CENTER,
-                    t.devices.to_string(),
-                    theme::display(23.0),
-                    theme::TEXT,
+                    &dev_val,
+                    dev_font.clone(),
+                    theme::text(),
                 );
+                let dev_w = w::measure(painter, &dev_val, &dev_font);
+                let flows_note = format!("{} flows", t.flows_active);
+                let fmax = cw - dev_w - 20.0;
+                if fmax > 38.0 {
+                    painter.text(
+                        Pos2::new(x + dev_w + 8.0, value_y + 5.0),
+                        Align2::LEFT_CENTER,
+                        w::fit_text(painter, &flows_note, &theme::data(9.5), fmax),
+                        theme::data(9.5),
+                        theme::faint(),
+                    );
+                }
                 painter.text(
                     Pos2::new(x, sub_y),
                     Align2::LEFT_CENTER,
@@ -553,21 +575,21 @@ fn draw_vitals_compact_rows(
                         cw - 14.0,
                     ),
                     theme::sans(10.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
             }
             1 | 2 => {
                 let (label, value, col, session) = if i == 1 {
-                    ("Down", down_now, theme::ACCENT, session_down)
+                    ("Down", down_now, theme::download(), session_down)
                 } else {
-                    ("Up", up_now, theme::UPLOAD, session_up)
+                    ("Up", up_now, theme::upload(), session_up)
                 };
                 painter.text(
                     Pos2::new(x, label_y),
                     Align2::LEFT_CENTER,
                     label,
                     theme::sans_md(10.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
                 let val = w::mbps(value);
                 let val_font = theme::display(23.0);
@@ -584,7 +606,7 @@ fn draw_vitals_compact_rows(
                     Align2::LEFT_CENTER,
                     "Mbps",
                     theme::sans(10.0),
-                    theme::FAINT,
+                    theme::faint(),
                 );
                 painter.text(
                     Pos2::new(x, sub_y),
@@ -596,7 +618,7 @@ fn draw_vitals_compact_rows(
                         cw - 14.0,
                     ),
                     theme::sans(10.5),
-                    theme::DIM,
+                    theme::dim(),
                 );
             }
             _ => {}
@@ -611,7 +633,7 @@ fn draw_vitals_compact_rows(
             Pos2::new(rect.left(), rect.top() + 64.0),
             Pos2::new(rect.right(), rect.top() + 64.0),
         ],
-        Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
+        Stroke::new(1.0, theme::alpha(theme::border(), 170)),
     );
     let vfont = theme::display(19.0);
     painter.text(
@@ -636,7 +658,7 @@ fn draw_vitals_compact_rows(
             Align2::LEFT_CENTER,
             w::fit_text(painter, detail_line, &theme::sans(11.0), detail_max),
             theme::sans(11.0),
-            theme::DIM,
+            theme::dim(),
         );
     }
     draw_triage_button(
@@ -688,7 +710,7 @@ fn draw_triage_button(
         Align2::CENTER_CENTER,
         fitted,
         font,
-        theme::TEXT,
+        theme::text(),
     );
     if hov {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -708,7 +730,7 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
         Align2::LEFT_TOP,
         title,
         theme::sans_sb(13.5),
-        theme::TEXT,
+        theme::text(),
     );
     if !meta.is_empty() {
         let font = theme::sans(10.5);
@@ -719,7 +741,7 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
             Align2::LEFT_TOP,
             fitted,
             font,
-            theme::FAINT,
+            theme::faint(),
         );
     }
     let line_y = rect.top() + 26.0;
@@ -728,7 +750,7 @@ fn section_header(painter: &egui::Painter, rect: Rect, title: &str, meta: &str) 
             Pos2::new(rect.left(), line_y),
             Pos2::new(rect.right(), line_y),
         ],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     Rect::from_min_max(
         Pos2::new(rect.left(), line_y + 10.0),
@@ -755,60 +777,128 @@ fn draw_traffic_section(
     }
     let mut lx = content.left();
     let ly = content.top();
-    if !state.overview_stacked {
-        lx += w::legend_item(
-            painter,
-            Pos2::new(lx, ly),
-            theme::ACCENT,
-            &format!("Down {} Mbps", w::mbps(down_now)),
-            theme::sans_md(11.0),
-            theme::ACCENT,
-        ) + 18.0;
-        w::legend_item(
-            painter,
-            Pos2::new(lx, ly),
-            theme::UPLOAD,
-            &format!("Up {} Mbps", w::mbps(up_now)),
-            theme::sans_md(11.0),
-            theme::UPLOAD,
-        );
-    } else {
-        painter.text(
-            Pos2::new(lx, ly + 6.0),
-            Align2::LEFT_CENTER,
-            "Stacked by class (Mbps)",
-            theme::sans_md(10.5),
-            theme::DIM,
-        );
+    let tight = content.width() < 390.0;
+    match state.overview_chart {
+        OverviewChartMode::Throughput => {
+            let dn_lbl = if tight {
+                format!("↓ {}", w::mbps(down_now))
+            } else {
+                format!("Down {} Mbps", w::mbps(down_now))
+            };
+            let up_lbl = if tight {
+                format!("↑ {}", w::mbps(up_now))
+            } else {
+                format!("Up {} Mbps", w::mbps(up_now))
+            };
+            let lfont = if tight { theme::data_md(10.0) } else { theme::sans_md(11.0) };
+            lx += w::legend_item(
+                painter,
+                Pos2::new(lx, ly),
+                theme::download(),
+                &dn_lbl,
+                lfont.clone(),
+                theme::download(),
+            ) + if tight { 10.0 } else { 16.0 };
+            w::legend_item(
+                painter,
+                Pos2::new(lx, ly),
+                theme::upload(),
+                &up_lbl,
+                lfont,
+                theme::upload(),
+            );
+        }
+        OverviewChartMode::Classes => {
+            painter.text(
+                Pos2::new(lx, ly + 6.0),
+                Align2::LEFT_CENTER,
+                "Stacked by class (Mbps)",
+                theme::sans_md(10.5),
+                theme::dim(),
+            );
+        }
+        OverviewChartMode::Packets => {
+            painter.text(
+                Pos2::new(lx, ly + 6.0),
+                Align2::LEFT_CENTER,
+                "Packet cadence (pkt/s) · peak & baseline",
+                theme::sans_md(10.5),
+                theme::dim(),
+            );
+        }
     }
-    // Compact toggle: Down/Up vs Stacked Classes + jump to Patterns.
-    let tog_w = 104.0;
+    // 3-mode selector: Down/Up · Classes · Packets + jump to Patterns.
+    let modes = [
+        (OverviewChartMode::Throughput, "Down/Up"),
+        (OverviewChartMode::Classes, "Classes"),
+        (OverviewChartMode::Packets, "Packets"),
+    ];
+    let seg_w = if content.width() < 420.0 { 48.0 } else { 54.0 };
+    let tog_w = seg_w * modes.len() as f32;
     let tog_rect = Rect::from_min_size(
         Pos2::new(content.right() - tog_w, ly - 3.0),
         Vec2::new(tog_w, 18.0),
     );
-    let half = tog_w * 0.5;
-    for (idx, lbl, active) in [(0, "Down/Up", !state.overview_stacked), (1, "Classes", state.overview_stacked)] {
-        let br = Rect::from_min_size(Pos2::new(tog_rect.left() + idx as f32 * half, tog_rect.top()), Vec2::new(half, 18.0));
+    for (idx, (mode, lbl)) in modes.iter().enumerate() {
+        let active = state.overview_chart == *mode;
+        let br = Rect::from_min_size(
+            Pos2::new(tog_rect.left() + idx as f32 * seg_w, tog_rect.top()),
+            Vec2::new(seg_w, 18.0),
+        );
         let resp = ui.interact(br, ui.scope_id().with(("ov_chart_mode", idx)), Sense::click());
-        painter.rect_filled(br, CornerRadius::same(2), if active { theme::alpha(theme::ACCENT, 34) } else { theme::PANEL2 });
-        painter.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, if active { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
-        painter.text(br.center(), Align2::CENTER_CENTER, lbl, theme::sans_md(9.5), if active { theme::ACCENT } else { theme::DIM });
+        painter.rect_filled(
+            br,
+            CornerRadius::same(2),
+            if active {
+                theme::alpha(theme::accent(), 34)
+            } else {
+                theme::panel2()
+            },
+        );
+        painter.rect_stroke(
+            br,
+            CornerRadius::same(2),
+            Stroke::new(1.0, if active { theme::accent() } else { theme::border() }),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            br.center(),
+            Align2::CENTER_CENTER,
+            *lbl,
+            theme::sans_md(9.5),
+            if active { theme::accent() } else { theme::dim() },
+        );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            state.overview_stacked = idx == 1;
+            state.overview_chart = *mode;
         }
     }
-    if !snap.patterns.is_empty() && content.width() > 360.0 {
+    if !snap.patterns.is_empty() && content.width() > 440.0 {
         let pat_txt = format!("{} patterns →", snap.patterns.len());
-        let pw = painter.layout_no_wrap(pat_txt.clone(), theme::sans_md(9.5), theme::INFO).size().x + 12.0;
-        let pr = Rect::from_min_size(Pos2::new(tog_rect.left() - pw - 8.0, ly - 3.0), Vec2::new(pw, 18.0));
+        let pw = painter
+            .layout_no_wrap(pat_txt.clone(), theme::sans_md(9.5), theme::info())
+            .size()
+            .x
+            + 12.0;
+        let pr = Rect::from_min_size(
+            Pos2::new(tog_rect.left() - pw - 8.0, ly - 3.0),
+            Vec2::new(pw, 18.0),
+        );
         let resp = ui.interact(pr, ui.scope_id().with("ov_open_patterns"), Sense::click());
-        painter.rect_filled(pr, CornerRadius::same(2), if resp.hovered() { theme::RAISED } else { theme::PANEL2 });
-        painter.rect_stroke(pr, CornerRadius::same(2), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
-        painter.text(pr.center(), Align2::CENTER_CENTER, pat_txt, theme::sans_md(9.5), theme::INFO);
+        painter.rect_filled(
+            pr,
+            CornerRadius::same(2),
+            if resp.hovered() { theme::raised() } else { theme::panel2() },
+        );
+        painter.rect_stroke(
+            pr,
+            CornerRadius::same(2),
+            Stroke::new(1.0, theme::border()),
+            StrokeKind::Inside,
+        );
+        painter.text(pr.center(), Align2::CENTER_CENTER, pat_txt, theme::sans_md(9.5), theme::info());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -819,23 +909,31 @@ fn draw_traffic_section(
 
     let chart_area =
         Rect::from_min_max(Pos2::new(content.left(), content.top() + 22.0), content.max);
-    if state.overview_stacked {
-        crate::gui::charts::stacked_class_chart(ui, painter, chart_area, &snap.class_history, &snap.class_totals);
-    } else {
-        let down: Vec<f32> = snap.traffic_history.iter().map(|s| s.down_mbps).collect();
-        let up: Vec<f32> = snap.traffic_history.iter().map(|s| s.up_mbps).collect();
-        let down_series = vec![down];
-        let up_series = vec![up];
-        w::bandwidth_chart(
-            painter,
-            chart_area,
-            &w::BandwidthChart {
-                down: &down_series,
-                up: &up_series,
-                seconds: 120.0,
-                empty_msg: "Waiting for traffic on this interface…",
-            },
-        );
+    match state.overview_chart {
+        OverviewChartMode::Throughput => {
+            charts::throughput_oscilloscope(
+                ui,
+                painter,
+                chart_area,
+                &snap.traffic_history,
+                &snap.events,
+                snap.now,
+                120.0,
+                "ov_throughput",
+            );
+        }
+        OverviewChartMode::Classes => {
+            charts::stacked_class_chart(
+                ui,
+                painter,
+                chart_area,
+                &snap.class_history,
+                &snap.class_totals,
+            );
+        }
+        OverviewChartMode::Packets => {
+            charts::packet_rate_chart(ui, painter, chart_area, &snap.traffic_history, 120.0);
+        }
     }
 }
 
@@ -877,7 +975,7 @@ fn draw_devices_section(
             Align2::CENTER_CENTER,
             "No devices yet — run a network scan",
             theme::sans(12.0),
-            theme::FAINT,
+            theme::faint(),
         );
         return;
     }
@@ -902,7 +1000,7 @@ fn draw_devices_section(
         }
         let resp = ui.interact(row, ui.scope_id().with(("ov-dev", idx)), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::DEEP, 170));
+            painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::raised(), 150));
         }
         let cy = row.center().y;
         let rcol = theme::risk_color(d.risk_level);
@@ -929,7 +1027,7 @@ fn draw_devices_section(
             Align2::LEFT_CENTER,
             fitted,
             name_font,
-            theme::TEXT,
+            theme::text(),
         );
         let ip_x = row.left() + 2.0 + nw + 9.0;
         if ip_x + ip_w < row.left() + 2.0 + name_w {
@@ -938,7 +1036,7 @@ fn draw_devices_section(
                 Align2::LEFT_CENTER,
                 ip_txt,
                 ip_font,
-                theme::FAINT,
+                theme::faint(),
             );
         }
         let up_right = row.right() - risk_w;
@@ -954,21 +1052,21 @@ fn draw_devices_section(
                 .zip(d.bandwidth_up.iter())
                 .map(|(a, b)| a + b)
                 .collect();
-            w::sparkline(painter, spark_rect, &data, theme::ACCENT);
+            w::sparkline(painter, spark_rect, &data, theme::download());
         }
         painter.text(
             Pos2::new(down_right, cy),
             Align2::RIGHT_CENTER,
             format!("↓ {}", w::mbps(d.down_mbps)),
-            theme::sans_md(11.0),
-            theme::ACCENT,
+            theme::data_md(10.5),
+            theme::download(),
         );
         painter.text(
             Pos2::new(up_right, cy),
             Align2::RIGHT_CENTER,
             format!("↑ {}", w::mbps(d.up_mbps)),
-            theme::sans_md(11.0),
-            theme::UPLOAD,
+            theme::data_md(10.5),
+            theme::upload(),
         );
         painter.text(
             Pos2::new(row.right(), cy),
@@ -983,7 +1081,7 @@ fn draw_devices_section(
                     Pos2::new(row.left(), row.bottom()),
                     Pos2::new(row.right(), row.bottom()),
                 ],
-                Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
+                Stroke::new(1.0, theme::alpha(theme::border(), 170)),
             );
         }
         if resp.clicked() {
@@ -1001,7 +1099,7 @@ fn draw_devices_section(
             Align2::RIGHT_BOTTOM,
             format!("+{more} more in Devices"),
             theme::sans(10.5),
-            theme::FAINT,
+            theme::faint(),
         );
     }
 }
@@ -1041,11 +1139,11 @@ fn draw_attention_panel(
     state: &mut UiState,
     compact: bool,
 ) {
-    painter.rect_filled(side, CornerRadius::same(4), theme::PANEL);
+    painter.rect_filled(side, CornerRadius::same(4), theme::panel());
     painter.rect_stroke(
         side,
         CornerRadius::same(4),
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
     let inner = side.shrink2(Vec2::new(16.0, 12.0));
@@ -1093,7 +1191,7 @@ fn draw_attention_panel(
             Align2::CENTER_CENTER,
             "No active findings",
             theme::sans_sb(12.5),
-            theme::TEXT,
+            theme::text(),
         );
         let empty_line = if muted_total > 0 && !snap.findings.is_empty() {
             format!("{muted_total} finding(s) muted — review them in Threats.")
@@ -1112,7 +1210,7 @@ fn draw_attention_panel(
                 Align2::CENTER_CENTER,
                 line,
                 theme::sans(11.0),
-                theme::FAINT,
+                theme::faint(),
             );
         }
         draw_panel_footer(ui, painter, footer_rect, &footer_label, true, state, snap, "ov-footer");
@@ -1193,9 +1291,9 @@ fn draw_footer_button(
         rect,
         CornerRadius::same(4),
         if hov {
-            theme::RAISED
+            theme::raised()
         } else {
-            theme::PANEL2
+            theme::panel2()
         },
     );
     painter.rect_stroke(
@@ -1204,9 +1302,9 @@ fn draw_footer_button(
         Stroke::new(
             1.0,
             if hov {
-                theme::alpha(theme::ACCENT, 170)
+                theme::alpha(theme::accent(), 170)
             } else {
-                theme::BORDER
+                theme::border()
             },
         ),
         StrokeKind::Inside,
@@ -1221,7 +1319,7 @@ fn draw_footer_button(
             rect.width() - 18.0,
         ),
         theme::sans_md(11.0),
-        if hov { theme::ACCENT } else { theme::DIM },
+        if hov { theme::accent() } else { theme::dim() },
     );
     if hov {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1267,42 +1365,34 @@ fn draw_priority_card(
     let resp = ui.interact(rect, ui.scope_id().with("ov-priority"), Sense::click());
     let hov = resp.hovered();
     let sev = theme::severity_color(f.severity);
-    painter.rect_filled(rect, CornerRadius::same(4), theme::PANEL2);
-    painter.rect_filled(
-        Rect::from_min_size(
-            Pos2::new(rect.left() + 1.0, rect.top() + 2.0),
-            Vec2::new(2.5, rect.height() - 4.0),
-        ),
-        CornerRadius::same(1),
-        sev,
-    );
+    painter.rect_filled(rect, CornerRadius::same(4), theme::panel2());
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
         Stroke::new(
             1.0,
             if hov {
-                theme::alpha(sev, 180)
+                theme::alpha(sev, 210)
             } else {
-                theme::BORDER
+                theme::alpha(sev, 115)
             },
         ),
         StrokeKind::Inside,
     );
 
     let inner = Rect::from_min_max(
-        Pos2::new(rect.left() + 14.0, rect.top() + 11.0),
+        Pos2::new(rect.left() + 13.0, rect.top() + 11.0),
         Pos2::new(rect.right() - 12.0, rect.bottom() - 10.0),
     );
     let age_txt = w::age_from(f.last_seen, snap.now);
-    let age_font = theme::sans(10.5);
+    let age_font = theme::data(10.0);
     let aw = w::measure(painter, &age_txt, &age_font);
     painter.text(
         Pos2::new(inner.right(), inner.top() + 6.0),
         Align2::RIGHT_CENTER,
         &age_txt,
         age_font,
-        theme::DIM,
+        theme::dim(),
     );
     let sev_font = theme::sans_md(10.5);
     painter.text(
@@ -1320,7 +1410,7 @@ fn draw_priority_card(
             Align2::LEFT_CENTER,
             w::fit_text(painter, &cat, &theme::sans(10.5), inner.width() - sw - aw - 20.0),
             theme::sans(10.5),
-            theme::FAINT,
+            theme::faint(),
         );
     }
 
@@ -1340,7 +1430,7 @@ fn draw_priority_card(
             Align2::LEFT_CENTER,
             line,
             title_font.clone(),
-            theme::TEXT,
+            theme::text(),
         );
         y += 17.0;
         let _ = i;
@@ -1360,7 +1450,7 @@ fn draw_priority_card(
             Align2::LEFT_CENTER,
             line,
             ev_font.clone(),
-            theme::DIM,
+            theme::dim(),
         );
         y += ev_step;
     }
@@ -1374,7 +1464,7 @@ fn draw_priority_card(
                     Align2::LEFT_CENTER,
                     "Do next",
                     theme::sans_md(10.0),
-                    theme::ACCENT,
+                    theme::accent(),
                 );
                 y += 14.0;
                 let rec_font = theme::sans(11.2);
@@ -1388,7 +1478,7 @@ fn draw_priority_card(
                         Align2::LEFT_CENTER,
                         line,
                         rec_font.clone(),
-                        theme::TEXT,
+                        theme::text(),
                     );
                     y += 15.0;
                 }
@@ -1402,7 +1492,7 @@ fn draw_priority_card(
             Align2::RIGHT_CENTER,
             "Open finding",
             theme::sans_md(10.5),
-            if hov { theme::ACCENT } else { theme::FAINT },
+            if hov { theme::accent() } else { theme::faint() },
         );
     }
     let _ = resp
@@ -1430,18 +1520,18 @@ fn draw_compact_finding_row(
     let resp = ui.interact(row, ui.scope_id().with(("ov-finding", idx)), Sense::click());
     let hov = resp.hovered();
     if hov {
-        painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::DEEP, 170));
+        painter.rect_filled(row, CornerRadius::same(2), theme::alpha(theme::raised(), 150));
     }
     let sev_col = theme::severity_color(f.severity);
     let age_txt = w::age_from(f.last_seen, snap.now);
-    let age_font = theme::sans(10.5);
+    let age_font = theme::data(10.0);
     let aw = w::measure(painter, &age_txt, &age_font);
     painter.text(
         Pos2::new(row.right() - 2.0, row.top() + 12.0),
         Align2::RIGHT_CENTER,
         &age_txt,
         age_font,
-        theme::DIM,
+        theme::dim(),
     );
     let sev_font = theme::sans_md(10.5);
     painter.text(
@@ -1464,7 +1554,7 @@ fn draw_compact_finding_row(
                 row.width() - sw - aw - 20.0,
             ),
             theme::sans(10.5),
-            theme::FAINT,
+            theme::faint(),
         );
     }
 
@@ -1480,7 +1570,7 @@ fn draw_compact_finding_row(
             Align2::LEFT_CENTER,
             line,
             title_font.clone(),
-            theme::TEXT,
+            theme::text(),
         );
         y += 16.0;
     }
@@ -1497,7 +1587,7 @@ fn draw_compact_finding_row(
             Align2::LEFT_CENTER,
             line,
             ev_font.clone(),
-            theme::DIM,
+            theme::dim(),
         );
         y += 15.0;
     }
@@ -1508,7 +1598,7 @@ fn draw_compact_finding_row(
                 Pos2::new(row.left(), row.bottom()),
                 Pos2::new(row.right(), row.bottom()),
             ],
-            Stroke::new(1.0, theme::alpha(theme::BORDER, 170)),
+            Stroke::new(1.0, theme::alpha(theme::border(), 170)),
         );
     }
     let _ = resp

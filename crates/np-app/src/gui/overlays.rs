@@ -19,36 +19,36 @@ pub(crate) fn draw_help(ui: &mut Ui, state: &mut UiState) {
                 ui.label(
                     egui::RichText::new(text)
                         .font(theme::sans_bd(11.0))
-                        .color(theme::ACCENT),
+                        .color(theme::accent()),
                 );
             };
             let row = |ui: &mut Ui, keys: &str, desc: &str| {
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [128.0, 20.0],
+                        [134.0, 20.0],
                         egui::Label::new(
                             egui::RichText::new(keys)
-                                .font(theme::sans_md(11.5))
-                                .color(theme::TEXT),
+                                .font(theme::data_md(11.0))
+                                .color(theme::text()),
                         ),
                     );
                     ui.label(
                         egui::RichText::new(desc)
                             .font(theme::sans(12.0))
-                            .color(theme::DIM),
+                            .color(theme::dim()),
                     );
                 });
             };
             heading(ui, "MOVE");
             row(
                 ui,
-                "1 – 6",
-                "Overview, Devices, Traffic, Threats, Network, Timeline",
+                "1 – 7",
+                "Overview, Devices, Traffic, Threats, Network, Timeline, Patterns",
             );
             row(
                 ui,
                 "Ctrl + K",
-                "Jump to any device, flow, finding or action",
+                "Jump to any device, flow, finding, pattern or action",
             );
             row(ui, "/", "Search the current view");
             row(
@@ -68,22 +68,32 @@ pub(crate) fn draw_help(ui: &mut Ui, state: &mut UiState) {
                 "Space",
                 "Pause or resume the live view without losing data",
             );
-            row(ui, "Report", "Write an offline HTML report to Downloads");
+            row(
+                ui,
+                "T",
+                "Cycle theme (Obsidian / Alabaster / High contrast, saved locally)",
+            );
+            row(ui, "Report", "Write an offline HTML report with SVG trend charts");
             heading(ui, "INVESTIGATE");
             row(
                 ui,
                 "Traffic",
-                "Click a flow to open its full inspector; click headers to sort",
+                "Click a flow to open its full inspector; click headers or class bars to filter",
             );
             row(
                 ui,
                 "Network",
-                "Hover a node to see live rates; click to focus; double-click to inspect",
+                "Hover a node to trace links; click to focus; double-click to inspect",
             );
             row(
                 ui,
                 "Devices",
                 "Rename a device, open its flows, or jump to its Timeline",
+            );
+            row(
+                ui,
+                "Patterns",
+                "Filter by rhythm or click heatmap cells to inspect service cadence",
             );
             row(
                 ui,
@@ -122,7 +132,7 @@ pub(crate) fn draw_rename(ui: &mut Ui, state: &mut UiState) {
             ui.label(
                 egui::RichText::new(format!("{ip} · local alias"))
                     .font(theme::sans(11.0))
-                    .color(theme::DIM),
+                    .color(theme::dim()),
             );
             ui.add_space(6.0);
             let resp = ui.add(
@@ -141,7 +151,7 @@ pub(crate) fn draw_rename(ui: &mut Ui, state: &mut UiState) {
                     "Stored only on this machine. Leave empty to use the discovered name.",
                 )
                 .font(theme::sans(10.5))
-                .color(theme::FAINT),
+                .color(theme::faint()),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {

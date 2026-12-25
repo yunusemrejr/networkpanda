@@ -4,6 +4,8 @@ use np_app::backend::EngineBackend;
 use np_app::export_csv;
 use np_app::gui::{self, Backend, GuiOptions, View};
 use np_app::preview::PreviewBackend;
+use np_app::profile::Profile;
+use np_app::report;
 use np_core::ffi;
 use np_core::scanner::{self, ScanOptions};
 use std::net::Ipv4Addr;
@@ -11,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "\
-NETWORKPANDA — network intelligence console
+networkpanda — local network intelligence console
 
 USAGE:
     ./run.sh [OPTIONS]
@@ -26,13 +28,15 @@ OPTIONS:
     --iface <NAME>        Capture interface (default: auto)
     --cidr <CIDR>         Extra subnet for discovery/analysis (repeatable)
     --view <NAME|0-6>     Start view: overview, devices, traffic, threats, network, timeline, patterns
+    --theme <NAME>        Theme preset: obsidian, alabaster (light), high-contrast
     --device <IP>         Select this device at startup
     --query <TEXT>        Pre-fill the device/traffic search
     --screenshot <PNG>    Save one frame to PNG and exit
     --delay-ms <MS>       Screenshot settle delay (default 1200)
-    --seconds <N>         Live capture duration for --json headless runs
+    --seconds <N>         Live capture duration for --json/--csv/--report headless runs
     --json                Print JSON report (with --demo, --replay, --scan-only or --seconds)
     --csv <FILE>          Write the flow table as CSV and exit (with --demo, --replay or --seconds)
+    --report <FILE.html>  Write an offline HTML incident report with SVG charts and exit
     --scan-only           Run one LAN scan, print the result and exit
     --seed <N>            Deterministic engine seed
     -h, --help            Show this help
@@ -40,7 +44,8 @@ OPTIONS:
 
 KEYS:
     1-7 views   S scan network   / search   Ctrl K command palette
-    Space pause live view   ? help   Esc clear flow/filter/selection
+    Space pause live view   T cycle theme   Ctrl +/-/0 zoom   ? help
+    Esc clear flow/filter/selection
 ";
 
 struct Cli {
@@ -48,6 +53,7 @@ struct Cli {
     replay: Option<PathBuf>,
     iface: Option<String>,
     view: Option<usize>,
+    theme: Option<String>,
     device: Option<Ipv4Addr>,
     query: Option<String>,
     screenshot: Option<PathBuf>,
@@ -56,6 +62,7 @@ struct Cli {
     json: bool,
     scan_only: bool,
     csv_out: Option<PathBuf>,
+    report_out: Option<PathBuf>,
     cidrs: Vec<String>,
     seed: u32,
     help: bool,
@@ -69,6 +76,7 @@ impl Default for Cli {
             replay: None,
             iface: None,
             view: None,
+            theme: None,
             device: None,
             query: None,
             screenshot: None,
@@ -77,6 +85,7 @@ impl Default for Cli {
             json: false,
             scan_only: false,
             csv_out: None,
+            report_out: None,
             cidrs: Vec::new(),
             seed: 20_240_607,
             help: false,
@@ -116,6 +125,8 @@ fn parse_args() -> Result<Cli, String> {
             "--json" => cli.json = true,
             "--scan-only" => cli.scan_only = true,
             "--csv" => cli.csv_out = Some(PathBuf::from(value!())),
+            "--report" => cli.report_out = Some(PathBuf::from(value!())),
+            "--theme" => cli.theme = Some(value!()),
             "--replay" => cli.replay = Some(PathBuf::from(value!())),
             "--iface" => cli.iface = Some(value!()),
             "--cidr" => cli.cidrs.push(value!()),
@@ -222,6 +233,41 @@ fn run_scan_only(cli: &Cli) -> i32 {
     0
 }
 
+fn emit_headless_outputs(cli: &Cli, snap: &np_core::model::Snapshot) -> i32 {
+    if let Some(p) = &cli.csv_out {
+        if let Err(e) = export_csv::write_flows_csv(snap, p) {
+            eprintln!("networkpanda: {e}");
+            return 1;
+        }
+    }
+    if let Some(p) = &cli.report_out {
+        let profile = Profile::load();
+        let html = report::report_html(snap, &profile);
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = std::fs::write(p, html) {
+            eprintln!("networkpanda: could not write report: {e}");
+            return 1;
+        }
+    }
+    if !cli.json {
+        return 0;
+    }
+    match serde_json::to_string_pretty(snap) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("networkpanda: failed to encode report: {e}");
+            1
+        }
+    }
+}
+
 fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
     let backend = match EngineBackend::replay(path, cli.cidrs.clone(), cli.seed) {
         Ok(b) => b,
@@ -239,49 +285,13 @@ fn run_replay_json(cli: &Cli, path: PathBuf) -> i32 {
         eprintln!("networkpanda: {err}");
         return 1;
     }
-    if let Some(p) = &cli.csv_out {
-        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
-            eprintln!("networkpanda: {e}");
-            return 1;
-        }
-    }
-    if !cli.json {
-        return 0;
-    }
-    match serde_json::to_string_pretty(&snap) {
-        Ok(s) => {
-            println!("{s}");
-            0
-        }
-        Err(e) => {
-            eprintln!("networkpanda: failed to encode report: {e}");
-            1
-        }
-    }
+    emit_headless_outputs(cli, &snap)
 }
 
 fn run_demo_json(cli: &Cli) -> i32 {
     let backend = PreviewBackend::new();
     let snap = backend.snapshot();
-    if let Some(p) = &cli.csv_out {
-        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
-            eprintln!("networkpanda: {e}");
-            return 1;
-        }
-    }
-    if !cli.json {
-        return 0;
-    }
-    match serde_json::to_string_pretty(&snap) {
-        Ok(s) => {
-            println!("{s}");
-            0
-        }
-        Err(e) => {
-            eprintln!("networkpanda: failed to encode report: {e}");
-            1
-        }
-    }
+    emit_headless_outputs(cli, &snap)
 }
 
 fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
@@ -298,25 +308,7 @@ fn run_live_json(cli: &Cli, seconds: f64) -> i32 {
         eprintln!("networkpanda: {err}");
         return 1;
     }
-    if let Some(p) = &cli.csv_out {
-        if let Err(e) = export_csv::write_flows_csv(&snap, p) {
-            eprintln!("networkpanda: {e}");
-            return 1;
-        }
-    }
-    if !cli.json {
-        return 0;
-    }
-    match serde_json::to_string_pretty(&snap) {
-        Ok(s) => {
-            println!("{s}");
-            0
-        }
-        Err(e) => {
-            eprintln!("networkpanda: failed to encode report: {e}");
-            1
-        }
-    }
+    emit_headless_outputs(cli, &snap)
 }
 
 fn main() {
@@ -339,7 +331,7 @@ fn main() {
         std::process::exit(run_scan_only(&cli));
     }
 
-    let headless_json = (cli.json || cli.csv_out.is_some())
+    let headless_json = (cli.json || cli.csv_out.is_some() || cli.report_out.is_some())
         && (cli.replay.is_some() || cli.seconds.is_some() || cli.demo)
         && cli.screenshot.is_none();
     if headless_json {
@@ -351,8 +343,12 @@ fn main() {
         }
         std::process::exit(run_demo_json(&cli));
     }
-    if (cli.json || cli.csv_out.is_some()) && cli.replay.is_none() && cli.seconds.is_none() && !cli.demo {
-        eprintln!("networkpanda: --json/--csv needs --replay FILE, --scan-only, --demo or --seconds N");
+    if (cli.json || cli.csv_out.is_some() || cli.report_out.is_some())
+        && cli.replay.is_none()
+        && cli.seconds.is_none()
+        && !cli.demo
+    {
+        eprintln!("networkpanda: --json/--csv/--report needs --replay FILE, --scan-only, --demo or --seconds N");
         std::process::exit(2);
     }
 
@@ -398,6 +394,7 @@ fn main() {
         initial_device: cli.device,
         initial_query: cli.query,
         startup_notice,
+        theme_override: cli.theme,
     };
     if let Err(e) = gui::run_gui(backend, options) {
         eprintln!("networkpanda: GUI failed: {e}");

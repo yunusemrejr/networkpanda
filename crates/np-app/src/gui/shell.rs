@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::{brand, theme, widgets as w, Backend, UiState, View};
 
 pub(crate) fn paint_background(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::BG);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::bg());
 }
 
 // ---------------------------------------------------------------------------
@@ -24,10 +24,10 @@ pub(crate) fn draw_sidebar(
     time: f64,
 ) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::DEEP);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::deep());
     painter.line_segment(
         [rect.right_top(), rect.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     let left = rect.left();
@@ -44,35 +44,35 @@ pub(crate) fn draw_sidebar(
     brand::draw_logo_mark(
         &painter,
         Pos2::new(left + 31.0, rect.top() + 36.0),
-        28.0,
+        30.0,
         motion,
     );
     let wordmark = w::fit_text(
         &painter,
         "networkpanda",
         &theme::display(16.5),
-        right - (left + 51.0) - 12.0,
+        right - (left + 52.0) - 12.0,
     );
     painter.text(
-        Pos2::new(left + 51.0, rect.top() + 30.0),
+        Pos2::new(left + 52.0, rect.top() + 30.0),
         Align2::LEFT_CENTER,
         wordmark,
         theme::display(16.5),
-        theme::TEXT,
+        theme::text(),
     );
     painter.text(
-        Pos2::new(left + 51.5, rect.top() + 46.0),
+        Pos2::new(left + 52.5, rect.top() + 46.0),
         Align2::LEFT_CENTER,
-        "PACKET BENCH · v0.1.0",
-        theme::sans_md(8.8),
-        theme::FAINT,
+        "v0.1.0",
+        theme::sans(9.5),
+        theme::faint(),
     );
     painter.line_segment(
         [
-            Pos2::new(left + 16.0, rect.top() + 72.0),
-            Pos2::new(right - 16.0, rect.top() + 72.0),
+            Pos2::new(left + 16.0, rect.top() + 70.0),
+            Pos2::new(right - 16.0, rect.top() + 70.0),
         ],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     // ---- View modes ----
@@ -97,8 +97,8 @@ pub(crate) fn draw_sidebar(
             snap.patterns.iter().any(|p| p.severity.rank() >= 3),
         ),
     ];
-    let row_h = 36.0;
-    let mut y = rect.top() + 86.0;
+    let row_h = 35.0;
+    let mut y = rect.top() + 84.0;
     for (view, badge, urgent) in nav {
         let row = Rect::from_min_size(
             Pos2::new(left + 10.0, y),
@@ -112,35 +112,35 @@ pub(crate) fn draw_sidebar(
         let active = state.view == view;
         let hovered = resp.hovered();
         if active {
-            painter.rect_filled(row, CornerRadius::same(4), theme::alpha(theme::ACCENT, 28));
+            painter.rect_filled(row, CornerRadius::same(3), theme::alpha(theme::accent(), if theme::is_light() { 26 } else { 24 }));
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(row.left() + 1.0, row.top() + 8.0),
-                    Vec2::new(3.0, row.height() - 16.0),
+                    Pos2::new(row.left() + 1.0, row.top() + 7.0),
+                    Vec2::new(2.5, row.height() - 14.0),
                 ),
                 CornerRadius::same(1),
-                theme::ACCENT,
+                theme::accent(),
             );
         } else if hovered {
-            painter.rect_filled(row, CornerRadius::same(4), theme::alpha(theme::PANEL2, 220));
+            painter.rect_filled(row, CornerRadius::same(3), theme::alpha(theme::panel2(), 220));
         }
-        let key_col = if active { theme::ACCENT } else { theme::FAINT };
+        let key_col = if active { theme::accent() } else { theme::faint() };
         painter.text(
-            Pos2::new(row.left() + 15.0, row.center().y),
+            Pos2::new(row.left() + 14.0, row.center().y),
             Align2::LEFT_CENTER,
             (view.index() + 1).to_string(),
             theme::data(10.0),
             key_col,
         );
         let label_col = if active {
-            theme::ACCENT
+            theme::accent()
         } else if hovered {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::DIM
+            theme::dim()
         };
         painter.text(
-            Pos2::new(row.left() + 34.0, row.center().y),
+            Pos2::new(row.left() + 33.0, row.center().y),
             Align2::LEFT_CENTER,
             view.name(),
             if active {
@@ -152,11 +152,11 @@ pub(crate) fn draw_sidebar(
         );
         if let Some(b) = badge {
             let bcol = if urgent {
-                theme::CRITICAL
+                theme::critical()
             } else if active {
-                theme::ACCENT
+                theme::accent()
             } else {
-                theme::FAINT
+                theme::faint()
             };
             painter.text(
                 Pos2::new(row.right() - 12.0, row.center().y),
@@ -176,32 +176,31 @@ pub(crate) fn draw_sidebar(
     }
 
     // ---- Scan action pinned to the bottom ----
-    let btn_h = 38.0;
+    let btn_h = 36.0;
     let btn = Rect::from_min_size(
         Pos2::new(left + 12.0, rect.bottom() - 16.0 - btn_h),
         Vec2::new(rect.width() - 24.0, btn_h),
     );
-    let sep_y = btn.top() - 24.0;
+    let sep_y = btn.top() - 18.0;
 
-    // Only surface transient scan state here; results live in the header.
     let elapsed = if snap.scan.running {
         (snap.now - snap.scan.started_unix).max(0.0)
     } else {
         0.0
     };
     let transient = if snap.scan.running {
-        Some((format!("Scanning · {:.0}s", elapsed), theme::ACCENT))
+        Some((format!("Scanning · {:.0}s", elapsed), theme::accent()))
     } else {
         snap.scan.last_error.as_deref().map(|err| {
             (
                 w::fit_text(&painter, err, &theme::sans(11.0), rect.width() - 32.0),
-                theme::WARN,
+                theme::warn(),
             )
         })
     };
     if let Some((line, col)) = transient {
         painter.text(
-            Pos2::new(left + 15.0, sep_y - 13.0),
+            Pos2::new(left + 15.0, sep_y - 12.0),
             Align2::LEFT_CENTER,
             w::fit_text(&painter, &line, &theme::sans_md(11.0), rect.width() - 30.0),
             theme::sans_md(11.0),
@@ -215,11 +214,11 @@ pub(crate) fn draw_sidebar(
             Pos2::new(left + 16.0, sep_y),
             Pos2::new(right - 16.0, sep_y),
         ],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     let demo = snap.simulated || snap.capture.mode == "demo";
     let (cap_label, cap_col) = if state.paused {
-        ("View paused".to_owned(), theme::WARN)
+        ("View paused".to_owned(), theme::warn())
     } else if demo {
         (
             if state.startup_notice.is_some() {
@@ -227,16 +226,16 @@ pub(crate) fn draw_sidebar(
             } else {
                 "Demo network".to_owned()
             },
-            theme::ACCENT,
+            theme::download(),
         )
     } else if snap.capture.mode == "replay" {
-        ("Replaying capture".to_owned(), theme::ACCENT)
+        ("Replaying capture".to_owned(), theme::download())
     } else if snap.capture.error.is_some() {
-        ("Capture unavailable".to_owned(), theme::CRITICAL)
+        ("Capture unavailable".to_owned(), theme::critical())
     } else if snap.capture.running {
-        ("Live capture".to_owned(), theme::OK)
+        ("Live capture".to_owned(), theme::ok())
     } else {
-        ("Capture stopped".to_owned(), theme::WARN)
+        ("Capture stopped".to_owned(), theme::warn())
     };
     let cap_y = sep_y - 52.0;
     painter.rect_filled(
@@ -257,12 +256,12 @@ pub(crate) fn draw_sidebar(
             rect.width() - 41.0,
         ),
         theme::sans_sb(11.5),
-        theme::TEXT,
+        theme::text(),
     );
     let link_line = if state.paused {
         "snapshot frozen · Space resumes".to_owned()
     } else if demo {
-        "synthetic traffic".to_owned()
+        "synthetic traffic · wlan0".to_owned()
     } else {
         snap.capture
             .iface
@@ -280,7 +279,7 @@ pub(crate) fn draw_sidebar(
             rect.width() - 41.0,
         ),
         theme::sans(10.5),
-        theme::FAINT,
+        theme::faint(),
     );
     let clock = format!("{} UTC", w::utc_hms(snap.now));
     painter.text(
@@ -288,7 +287,7 @@ pub(crate) fn draw_sidebar(
         Align2::LEFT_CENTER,
         clock,
         theme::data(10.0),
-        theme::DIM,
+        theme::dim(),
     );
     let pkts = format!(
         "{} pkts · {}",
@@ -297,26 +296,26 @@ pub(crate) fn draw_sidebar(
     );
     let pkts_font = theme::data(9.5);
     let pw = w::measure(&painter, &pkts, &pkts_font);
-    if left + 15.0 + 88.0 < right - 14.0 - pw {
+    if left + 15.0 + 86.0 < right - 14.0 - pw {
         painter.text(
             Pos2::new(right - 15.0, cap_y - 26.0),
             Align2::RIGHT_CENTER,
             pkts,
             pkts_font,
-            theme::FAINT,
+            theme::faint(),
         );
     }
 
-    // Primary scan control.
+    // Primary scan control — crisp etched instrument actuator.
     let running = snap.scan.running;
     let btn_resp = ui.interact(btn, ui.scope_id().with("scan-btn"), Sense::click());
     let btn_hover = btn_resp.hovered() && !running;
     if running {
-        painter.rect_filled(btn, CornerRadius::same(4), theme::alpha(theme::ACCENT, 16));
+        painter.rect_filled(btn, CornerRadius::same(3), theme::alpha(theme::accent(), 18));
         painter.rect_stroke(
             btn,
-            CornerRadius::same(4),
-            Stroke::new(1.0, theme::ACCENT),
+            CornerRadius::same(3),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
         let spin_c = Pos2::new(btn.left() + 20.0, btn.center().y);
@@ -325,43 +324,43 @@ pub(crate) fn draw_sidebar(
             let ang = a0 + k as f32 * std::f32::consts::TAU / 8.0;
             let p = spin_c + Vec2::new(ang.cos(), ang.sin()) * 4.5;
             let a = (50 + k * 24) as u8;
-            painter.circle_filled(p, 1.2, theme::alpha(theme::ACCENT, a));
+            painter.circle_filled(p, 1.2, theme::alpha(theme::accent(), a));
         }
         painter.text(
             Pos2::new(btn.center().x + 8.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scanning…",
             theme::sans_md(12.0),
-            theme::ACCENT,
+            theme::accent(),
         );
     } else {
         painter.rect_filled(
             btn,
-            CornerRadius::same(4),
+            CornerRadius::same(3),
             if btn_hover {
-                theme::ACCENT_HOVER
+                theme::accent_hover()
             } else {
-                theme::ACCENT
+                theme::accent()
             },
         );
         painter.text(
-            Pos2::new(btn.center().x - 4.0, btn.center().y),
+            Pos2::new(btn.center().x - 6.0, btn.center().y),
             Align2::CENTER_CENTER,
             "Scan network",
-            theme::sans_bd(12.5),
-            theme::DEEP,
+            theme::sans_bd(12.0),
+            theme::on_accent(),
         );
         let keycap = Rect::from_center_size(
             Pos2::new(btn.right() - 20.0, btn.center().y),
             Vec2::new(20.0, 20.0),
         );
-        painter.rect_filled(keycap, CornerRadius::same(3), theme::alpha(theme::DEEP, 26));
+        painter.rect_filled(keycap, CornerRadius::same(2), theme::alpha(theme::on_accent(), 28));
         painter.text(
             keycap.center(),
             Align2::CENTER_CENTER,
             "S",
-            theme::data(10.5),
-            theme::alpha(theme::DEEP, 210),
+            theme::data_md(10.0),
+            theme::alpha(theme::on_accent(), 220),
         );
     }
     if btn_resp.clicked() && !running {
@@ -379,10 +378,10 @@ pub(crate) fn draw_sidebar(
 
 pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::BG);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::bg());
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     let cy = rect.center().y;
     let right = rect.right() - 24.0;
@@ -391,23 +390,39 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         Pos2::new(right - 30.0, cy - btn_h / 2.0),
         Vec2::new(30.0, btn_h),
     );
-    let report_rect = Rect::from_min_size(
-        Pos2::new(help_rect.left() - 8.0 - 78.0, cy - btn_h / 2.0),
-        Vec2::new(78.0, btn_h),
+    let theme_lbl = match theme::mode() {
+        theme::ThemeMode::Obsidian => "Obsidian",
+        theme::ThemeMode::Alabaster => "Daylight",
+        theme::ThemeMode::HighContrast => "High C",
+    };
+    let theme_w = 72.0;
+    let theme_rect = Rect::from_min_size(
+        Pos2::new(help_rect.left() - 6.0 - theme_w, cy - btn_h / 2.0),
+        Vec2::new(theme_w, btn_h),
     );
-    let pause_w = 84.0;
+    let show_theme = rect.width() > 620.0;
+    let report_right = if show_theme {
+        theme_rect.left() - 6.0
+    } else {
+        help_rect.left() - 6.0
+    };
+    let report_rect = Rect::from_min_size(
+        Pos2::new(report_right - 74.0, cy - btn_h / 2.0),
+        Vec2::new(74.0, btn_h),
+    );
+    let pause_w = 78.0;
     let pause_rect = Rect::from_min_size(
-        Pos2::new(report_rect.left() - 8.0 - pause_w, cy - btn_h / 2.0),
+        Pos2::new(report_rect.left() - 6.0 - pause_w, cy - btn_h / 2.0),
         Vec2::new(pause_w, btn_h),
     );
 
     // Command-palette trigger: discoverable beside the view actions.
-    let search_w = 196.0;
+    let search_w = 186.0;
     let search_rect = Rect::from_min_size(
-        Pos2::new(pause_rect.left() - 10.0 - search_w, cy - btn_h / 2.0),
+        Pos2::new(pause_rect.left() - 8.0 - search_w, cy - btn_h / 2.0),
         Vec2::new(search_w, btn_h),
     );
-    let show_search = search_rect.left() > rect.left() + 250.0;
+    let show_search = search_rect.left() > rect.left() + 240.0;
     if show_search {
         let resp = ui.interact(
             search_rect,
@@ -417,25 +432,25 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         let hov = resp.hovered();
         painter.rect_filled(
             search_rect,
-            CornerRadius::same(4),
-            if hov { theme::RAISED } else { theme::PANEL },
+            CornerRadius::same(3),
+            if hov { theme::raised() } else { theme::panel() },
         );
         painter.rect_stroke(
             search_rect,
-            CornerRadius::same(4),
+            CornerRadius::same(3),
             Stroke::new(
                 1.0,
                 if hov {
-                    theme::alpha(theme::ACCENT, 150)
+                    theme::alpha(theme::accent(), 165)
                 } else {
-                    theme::BORDER
+                    theme::border()
                 },
             ),
             StrokeKind::Inside,
         );
         let gx = search_rect.left() + 14.0;
         let gy = cy - 1.0;
-        let glyph_col = if hov { theme::ACCENT } else { theme::FAINT };
+        let glyph_col = if hov { theme::accent() } else { theme::faint() };
         painter.circle_stroke(Pos2::new(gx - 1.0, gy - 0.5), 3.4, Stroke::new(1.2, glyph_col));
         painter.line_segment(
             [
@@ -449,7 +464,7 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
             Align2::LEFT_CENTER,
             "Jump to…",
             theme::sans(11.5),
-            if hov { theme::TEXT } else { theme::FAINT },
+            if hov { theme::text() } else { theme::faint() },
         );
         let key_font = theme::data(9.5);
         let kw = w::measure(&painter, "Ctrl K", &key_font);
@@ -457,11 +472,11 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
             Pos2::new(search_rect.right() - kw - 18.0, cy - 8.5),
             Vec2::new(kw + 12.0, 17.0),
         );
-        painter.rect_filled(key_rect, CornerRadius::same(3), theme::PANEL2);
+        painter.rect_filled(key_rect, CornerRadius::same(2), theme::panel2());
         painter.rect_stroke(
             key_rect,
-            CornerRadius::same(3),
-            Stroke::new(1.0, theme::BORDER),
+            CornerRadius::same(2),
+            Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );
         painter.text(
@@ -469,7 +484,7 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
             Align2::CENTER_CENTER,
             "Ctrl K",
             key_font,
-            theme::FAINT,
+            theme::faint(),
         );
         if resp.clicked() {
             state.palette_open = true;
@@ -492,7 +507,7 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         if state.paused { "Resume" } else { "Pause" },
         "pause-btn",
         state.paused,
-        theme::WARN,
+        theme::warn(),
     ) {
         state.paused = !state.paused;
         let msg = if state.paused {
@@ -509,9 +524,26 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         "Report",
         "report-btn",
         false,
-        theme::ACCENT,
+        theme::accent(),
     ) {
         state.export_report(snap);
+    }
+    if show_theme
+        && header_button(
+            ui,
+            &painter,
+            theme_rect,
+            theme_lbl,
+            "theme-btn",
+            false,
+            theme::accent(),
+        )
+    {
+        let next = state.profile.toggle_theme();
+        let mode = theme::ThemeMode::from_name(next);
+        theme::set_mode(mode);
+        theme::apply_style(ui.ctx());
+        state.toast(format!("Theme · {}", mode.label()));
     }
     if header_button(
         ui,
@@ -520,7 +552,7 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         "?",
         "help-btn",
         state.help_open,
-        theme::ACCENT,
+        theme::accent(),
     ) {
         state.help_open = true;
     }
@@ -532,7 +564,7 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         Align2::LEFT_CENTER,
         title,
         title_font.clone(),
-        theme::TEXT,
+        theme::text(),
     );
     let tw = w::measure(&painter, title, &title_font);
     let title_end = rect.left() + 24.0 + tw;
@@ -546,8 +578,6 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
     let scope_font = theme::data(10.5);
     let status_font = theme::sans(10.5);
 
-    // Status: full sentence only when the header has room for it, otherwise a
-    // compact reading. Scanning/error states always have something to say.
     let (full_status, compact_status, status_col, status_font_use): (
         String,
         String,
@@ -558,14 +588,14 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
         (
             format!("Scanning {scope} · {elapsed:.0}s"),
             format!("Scanning · {elapsed:.0}s"),
-            theme::ACCENT,
+            theme::accent(),
             theme::sans_md(10.5),
         )
     } else if let Some(err) = snap.scan.last_error.as_deref() {
         (
             err.to_owned(),
             "Last scan failed".to_owned(),
-            theme::WARN,
+            theme::warn(),
             theme::sans_md(10.5),
         )
     } else if snap.scan.state == "done" {
@@ -580,11 +610,11 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
                 snap.scan.hosts_found,
                 snap.scan.duration_ms as f64 / 1000.0
             ),
-            theme::FAINT,
+            theme::faint(),
             status_font.clone(),
         )
     } else {
-        (String::new(), String::new(), theme::FAINT, status_font.clone())
+        (String::new(), String::new(), theme::faint(), status_font.clone())
     };
 
     let space = (status_right - title_end - 12.0).max(0.0);
@@ -598,20 +628,20 @@ pub(crate) fn draw_view_header(ui: &mut Ui, rect: Rect, snap: &Snapshot, state: 
     } else {
         w::measure(&painter, &compact_status, &status_font_use)
     };
-    let scope_min = 140.0;
+    let scope_min = 136.0;
     if !full_status.is_empty() && full_w + scope_min + 28.0 <= space {
         let sx = title_end + 16.0;
         painter.line_segment(
             [Pos2::new(sx - 10.0, cy - 10.0), Pos2::new(sx - 10.0, cy + 10.0)],
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0, theme::border()),
         );
-        let scope_max = (space - full_w - 28.0).clamp(40.0, 380.0);
+        let scope_max = (space - full_w - 28.0).clamp(40.0, 360.0);
         painter.text(
             Pos2::new(sx, cy),
             Align2::LEFT_CENTER,
             w::fit_text(&painter, &scope, &scope_font, scope_max),
             scope_font,
-            theme::FAINT,
+            theme::faint(),
         );
         painter.text(
             Pos2::new(status_right, cy),
@@ -654,26 +684,26 @@ fn header_button(
     let fill = if active {
         theme::alpha(accent, 26)
     } else if hovered {
-        theme::RAISED
+        theme::raised()
     } else {
-        theme::PANEL
+        theme::panel()
     };
     let border = if active || hovered {
         theme::alpha(accent, 180)
     } else {
-        theme::BORDER
+        theme::border()
     };
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(3),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     let color = if active || hovered {
         accent
     } else {
-        theme::DIM
+        theme::dim()
     };
     painter.text(
         rect.center(),
@@ -710,14 +740,10 @@ fn network_scope(snap: &Snapshot) -> String {
 
 pub(crate) fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        theme::ERROR_BG,
-    );
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::error_bg());
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::alpha(theme::CRITICAL, 140)),
+        Stroke::new(1.0, theme::alpha(theme::critical(), 140)),
     );
     let cy = rect.center().y;
     let x = rect.left() + 24.0;
@@ -728,7 +754,7 @@ pub(crate) fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut 
         Align2::LEFT_CENTER,
         "CAPTURE",
         tag_font,
-        theme::CRITICAL,
+        theme::critical(),
     );
     let tag_w = w::measure(&painter, "CAPTURE", &tag_font_measure);
     let x = x + tag_w + 12.0;
@@ -750,7 +776,7 @@ pub(crate) fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut 
         Align2::LEFT_CENTER,
         err_fitted,
         theme::sans_md(11.5),
-        theme::TEXT,
+        theme::text(),
     );
     if show_hint && hint_x > x + 80.0 {
         painter.text(
@@ -758,15 +784,11 @@ pub(crate) fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut 
             Align2::LEFT_CENTER,
             hint,
             hint_font,
-            theme::DIM,
+            theme::dim(),
         );
     }
     let resp = ui.interact(close_rect, ui.scope_id().with("err-close"), Sense::click());
-    let color = if resp.hovered() {
-        theme::TEXT
-    } else {
-        theme::DIM
-    };
+    let color = if resp.hovered() { theme::text() } else { theme::dim() };
     painter.text(
         close_rect.center(),
         Align2::CENTER_CENTER,
@@ -783,14 +805,10 @@ pub(crate) fn draw_error_banner(ui: &mut Ui, rect: Rect, err: &str, state: &mut 
 
 pub(crate) fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        theme::NOTICE_BG,
-    );
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::notice_bg());
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::alpha(theme::WARN, 140)),
+        Stroke::new(1.0, theme::alpha(theme::warn(), 140)),
     );
     let cy = rect.center().y;
     let x = rect.left() + 24.0;
@@ -806,7 +824,7 @@ pub(crate) fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &
         Align2::LEFT_CENTER,
         tag,
         tag_font,
-        theme::WARN,
+        theme::warn(),
     );
     let close_rect =
         Rect::from_center_size(Pos2::new(rect.right() - 20.0, cy), Vec2::new(24.0, 24.0));
@@ -817,18 +835,14 @@ pub(crate) fn draw_notice_banner(ui: &mut Ui, rect: Rect, notice: &str, state: &
         Align2::LEFT_CENTER,
         w::fit_text(&painter, notice, &theme::sans_md(11.5), text_max),
         theme::sans_md(11.5),
-        theme::TEXT,
+        theme::text(),
     );
     let resp = ui.interact(
         close_rect,
         ui.scope_id().with("notice-close"),
         Sense::click(),
     );
-    let color = if resp.hovered() {
-        theme::TEXT
-    } else {
-        theme::DIM
-    };
+    let color = if resp.hovered() { theme::text() } else { theme::dim() };
     painter.text(
         close_rect.center(),
         Align2::CENTER_CENTER,
@@ -855,29 +869,24 @@ pub(crate) fn draw_toast(ui: &mut Ui, state: &mut UiState) {
     let painter = ui.painter().with_clip_rect(full);
     let fitted = w::fit_text(&painter, &msg, &font, max_w - 34.0);
     let tw = w::measure(&painter, &fitted, &font);
-    let w_box = (tw + 38.0).min(max_w);
+    let w_box = (tw + 32.0).min(max_w);
     let rect = Rect::from_min_size(
         Pos2::new(full.right() - w_box - 18.0, full.bottom() - 46.0),
         Vec2::new(w_box, 32.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(2), theme::DEEP);
+    painter.rect_filled(rect, CornerRadius::same(3), theme::panel());
     painter.rect_stroke(
         rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0, theme::alpha(theme::ACCENT, 170)),
+        CornerRadius::same(3),
+        Stroke::new(1.0, theme::alpha(theme::accent(), 170)),
         StrokeKind::Inside,
     );
-    painter.circle_filled(
-        Pos2::new(rect.left() + 14.0, rect.center().y),
-        3.0,
-        theme::ACCENT,
-    );
     painter.text(
-        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Pos2::new(rect.left() + 14.0, rect.center().y),
         Align2::LEFT_CENTER,
         fitted,
         font,
-        theme::TEXT,
+        theme::text(),
     );
     ui.ctx().request_repaint_after(Duration::from_millis(250));
 }

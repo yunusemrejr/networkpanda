@@ -1220,6 +1220,7 @@ pub struct PreviewBackend {
     base_unix: f64,
     started: Instant,
     scan_started: Mutex<Option<f64>>,
+    tracker: Mutex<np_core::patterns::PatternTracker>,
 }
 
 impl Default for PreviewBackend {
@@ -1238,6 +1239,7 @@ impl PreviewBackend {
             base_unix,
             started: Instant::now(),
             scan_started: Mutex::new(None),
+            tracker: Mutex::new(np_core::patterns::PatternTracker::new()),
         }
     }
 
@@ -1257,7 +1259,8 @@ impl Backend for PreviewBackend {
         let elapsed = self.elapsed();
         let now = self.base_unix + elapsed;
         let started = self.base_unix - 1830.0;
-        let sim_t = elapsed + 12.0;
+        // Warm-up offset ensures full 120s traffic/device histories oscillate naturally from frame 0.
+        let sim_t = elapsed + 240.0;
 
         // Scan state
         let scan_start = *self.scan_started.lock().unwrap_or_else(|e| e.into_inner());
@@ -1278,7 +1281,7 @@ impl Backend for PreviewBackend {
                     self.base_unix + s,
                     None,
                     ((elapsed - s) * 1000.0) as u64,
-                    (frac * 11.0).floor() as u32,
+                    (frac * 12.0).floor() as u32,
                     format!(
                         "Scanning 192.168.140.0/24 — probing 64 hosts ({}/64)",
                         (frac * 64.0).floor() as u32
@@ -1291,8 +1294,8 @@ impl Backend for PreviewBackend {
                 self.base_unix + s,
                 Some(self.base_unix + s + 4.2),
                 4200,
-                11,
-                "Scan complete — 11 hosts on 192.168.140.0/24".to_owned(),
+                12,
+                "Scan complete — 12 hosts on 192.168.140.0/24".to_owned(),
             ),
             None => (
                 false,
@@ -1300,8 +1303,8 @@ impl Backend for PreviewBackend {
                 self.base_unix - 420.0,
                 Some(self.base_unix - 408.0),
                 12_400,
-                11,
-                "Last scan finished — 11 hosts on 192.168.140.0/24".to_owned(),
+                12,
+                "Last scan finished — 12 hosts on 192.168.140.0/24".to_owned(),
             ),
         };
 
@@ -1596,7 +1599,7 @@ impl Backend for PreviewBackend {
             down += 0.35 + 0.10 * (t * 0.8).sin();
             up += 0.12;
             traffic_history.push(TrafficSample {
-                t: t as f64,
+                t: now - (119 - i) as f64,
                 down_mbps: down,
                 up_mbps: up,
                 pps: pps_acc + 120.0,
@@ -1660,7 +1663,11 @@ impl Backend for PreviewBackend {
         let findings_high = findings.iter().filter(|f| f.severity.rank() >= 3).count();
         let findings_total = findings.len();
         let packets: u64 = 182_450 + (elapsed * 240.0) as u64;
-        let bytes_total: u64 = 214_870_000 + (elapsed * 2_600_000.0) as u64;
+        let dev_bytes_sum: u64 = devices
+            .iter()
+            .map(|d| d.bytes_down.saturating_add(d.bytes_up))
+            .sum();
+        let bytes_total: u64 = dev_bytes_sum.max(214_870_000 + (elapsed * 2_600_000.0) as u64);
 
         let flow_infers = 18_400u64 + (elapsed * 46.0) as u64;
         let flow_infer_ns = flow_infers * 1_350 + 27_000;
@@ -1784,8 +1791,8 @@ impl Backend for PreviewBackend {
                 is_local: d.is_local,
             })
             .collect();
-        let mut tracker = np_core::patterns::PatternTracker::new();
-        let patterns = tracker.build_patterns(
+        let mut tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        let mut patterns = tracker.build_patterns(
             now,
             &dev_ctxs,
             &flows,
@@ -1794,6 +1801,26 @@ impl Backend for PreviewBackend {
             "demo",
             Some("wlan0"),
         );
+        // Seed smooth 24-point historical rate trends in demo mode so pattern sparklines are populated immediately.
+        for (pidx, pat) in patterns.iter_mut().enumerate() {
+            if pat.trend.len() < 16 {
+                let base = pat.rate_mbps.max(0.08);
+                let phase = pidx as f32 * 0.73;
+                pat.trend = (0..24)
+                    .map(|k| {
+                        let u = (sim_t as f32 - (23 - k) as f32 * 4.0) * 0.14 + phase;
+                        let mod_wave = match pat.rhythm.as_str() {
+                            "streaming" => 0.86 + 0.14 * u.sin() + 0.06 * (u * 2.1).cos(),
+                            "periodic" | "beacon" => 0.72 + 0.28 * (u * 1.6).sin().abs(),
+                            "bursty" => 0.45 + 0.55 * (0.5 + 0.5 * (u * 1.9).sin()).powi(2),
+                            _ => 0.65 + 0.35 * (0.5 + 0.5 * u.sin()),
+                        };
+                        (base * mod_wave).max(0.02)
+                    })
+                    .collect();
+            }
+        }
+        drop(tracker);
 
         let total_devices = devices.len();
         let total_flows = flows.len();
@@ -1825,8 +1852,8 @@ impl Backend for PreviewBackend {
                 risk_ok,
                 findings_high,
                 findings_total,
-                ipv6_packets: 0,
-                ipv6_bytes: 0,
+                ipv6_packets: 14_280 + (elapsed * 18.0) as u64,
+                ipv6_bytes: 18_420_000 + (elapsed * 210_000.0) as u64,
             },
             ml,
             events,
@@ -2123,7 +2150,7 @@ fn build_events(now: f64) -> Vec<EventItem> {
         mk(
             160.0,
             "scan",
-            "Network scan finished — 11 hosts found",
+            "Network scan finished — 12 hosts found",
             Severity::Low,
             None,
             None,
@@ -2205,5 +2232,36 @@ mod tests {
         assert!(b.now > a.now);
         assert!(b.ml.flow_infers > a.ml.flow_infers);
         assert!(b.capture.packets > a.capture.packets);
+    }
+
+    #[test]
+    fn preview_histories_are_non_flat_and_counts_match() {
+        let backend = PreviewBackend::new();
+        let snap = backend.snapshot();
+        assert_eq!(snap.scan.hosts_found as usize, snap.devices.len());
+        assert!(snap.totals.ipv6_packets > 0 && snap.totals.ipv6_bytes > 0);
+        let dev_bytes: u64 = snap
+            .devices
+            .iter()
+            .map(|d| d.bytes_down.saturating_add(d.bytes_up))
+            .sum();
+        assert!(
+            snap.totals.bytes_total >= dev_bytes && dev_bytes > 0,
+            "session bytes_total ({}) must cover summed device traffic ({dev_bytes})",
+            snap.totals.bytes_total
+        );
+        // First 80% of 120s traffic history must not be clamped flat.
+        let head: Vec<f32> = snap.traffic_history.iter().take(90).map(|s| s.down_mbps).collect();
+        let min_h = head.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_h = head.iter().copied().fold(0.0_f32, f32::max);
+        assert!(max_h - min_h > 1.0, "traffic history head looked flat: min={min_h} max={max_h}");
+        // Device sparklines must oscillate across the full 60s window.
+        let tv = snap.devices.iter().find(|d| d.display_name == "LivingRoomTV").expect("TV");
+        let dmin = tv.bandwidth_down.iter().take(45).copied().fold(f32::INFINITY, f32::min);
+        let dmax = tv.bandwidth_down.iter().take(45).copied().fold(0.0_f32, f32::max);
+        assert!(dmax - dmin > 0.3, "device history looked flat: min={dmin} max={dmax}");
+        // Every demo pattern starts with a populated rate trend.
+        assert!(!snap.patterns.is_empty());
+        assert!(snap.patterns.iter().all(|p| p.trend.len() >= 16));
     }
 }

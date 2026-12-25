@@ -215,7 +215,7 @@ pub fn panel_with_header(
     right_label: Option<&str>,
     accent: Color32,
 ) -> Rect {
-    panel_bg(painter, rect, theme::PANEL, theme::BORDER);
+    panel_bg(painter, rect, theme::panel(), theme::border());
     if rect.width() < 80.0 || rect.height() < 30.0 {
         return rect.shrink(4.0);
     }
@@ -227,7 +227,7 @@ pub fn panel_with_header(
         Align2::LEFT_TOP,
         title,
         theme::sans_sb(13.0),
-        theme::TEXT,
+        theme::text(),
     );
     if let Some(right) = right_label {
         let f = theme::sans(10.5);
@@ -240,7 +240,7 @@ pub fn panel_with_header(
                 Align2::LEFT_TOP,
                 fitted,
                 f,
-                theme::FAINT,
+                theme::faint(),
             );
         }
     }
@@ -250,7 +250,7 @@ pub fn panel_with_header(
             Pos2::new(rect.right(), rect.top() + 40.0),
         ),
         CornerRadius::ZERO,
-        theme::alpha(theme::BORDER, 200),
+        theme::alpha(theme::border(), 200),
     );
     Rect::from_min_max(
         Pos2::new(rect.left() + 14.0, rect.top() + 50.0),
@@ -297,7 +297,7 @@ pub fn chip_widget(
     let font = theme::sans_md(11.0);
     let text_w = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::text())
         .size()
         .x;
     let w = text_w + 18.0;
@@ -305,12 +305,12 @@ pub fn chip_widget(
     let hovered = resp.hovered();
     let painter = ui.painter();
     if hovered && !selected {
-        painter.rect_filled(rect, CornerRadius::ZERO, theme::alpha(theme::RAISED, 150));
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::alpha(theme::raised(), 150));
     }
     let txt_color = if selected || hovered {
-        theme::TEXT
+        theme::text()
     } else {
-        theme::DIM
+        theme::dim()
     };
     let g = painter.layout_no_wrap(label.to_owned(), font, txt_color);
     painter.galley(
@@ -407,7 +407,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     let left_gutter = 48.0;
     let bottom_gutter = 17.0;
     let plot = Rect::from_min_max(
-        Pos2::new(rect.left() + left_gutter, rect.top() + 4.0),
+        Pos2::new(rect.left() + left_gutter, rect.top() + 13.0),
         Pos2::new(rect.right() - 4.0, rect.bottom() - bottom_gutter),
     );
     if plot.width() <= 10.0 || plot.height() <= 10.0 {
@@ -415,7 +415,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     }
 
     // Backplate
-    painter.rect_filled(plot, CornerRadius::ZERO, alpha(theme::PANEL2, 255));
+    painter.rect_filled(plot, CornerRadius::ZERO, alpha(theme::deep(), 255));
 
     let raw_max = down
         .iter()
@@ -431,9 +431,9 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         let frac = i as f32 / 4.0;
         let y = plot.bottom() - frac * plot.height();
         let grid_color = if i == 0 {
-            alpha(theme::FAINT, 130)
+            alpha(theme::faint(), 130)
         } else {
-            alpha(theme::GRID, 255)
+            alpha(theme::grid(), 255)
         };
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
@@ -452,16 +452,16 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
             Align2::RIGHT_CENTER,
             label,
             theme::data(9.5),
-            theme::FAINT,
+            theme::faint(),
         );
     }
-    // Y unit caption
+    // Y unit caption cleanly above top tick
     painter.text(
-        Pos2::new(rect.left(), plot.top() - 1.0),
+        Pos2::new(plot.left(), rect.top()),
         Align2::LEFT_TOP,
         "Mbps",
-        theme::sans(9.5),
-        theme::FAINT,
+        theme::sans_md(9.0),
+        theme::faint(),
     );
     // X axis labels
     let secs = data.seconds.max(1.0);
@@ -474,7 +474,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         } else {
             format!("-{:.0}s", secs * (1.0 - frac))
         };
-        let galley = painter.layout_no_wrap(label, theme::data(9.5), theme::FAINT);
+        let galley = painter.layout_no_wrap(label, theme::data(9.5), theme::faint());
         let w = galley.size().x;
         let tx = (x - w * if i == 0 {
             0.0
@@ -484,7 +484,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
             0.5
         })
         .clamp(rect.left(), rect.right() - w);
-        painter.galley(Pos2::new(tx, plot.bottom() + 4.0), galley, theme::FAINT);
+        painter.galley(Pos2::new(tx, plot.bottom() + 4.0), galley, theme::faint());
     }
     // Plot border
     painter.line_segment(
@@ -492,19 +492,19 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
             Pos2::new(plot.left(), plot.top()),
             Pos2::new(plot.left(), plot.bottom()),
         ],
-        Stroke::new(1.0, alpha(theme::BORDER, 170)),
+        Stroke::new(1.0, alpha(theme::border(), 170)),
     );
     painter.line_segment(
         [
             Pos2::new(plot.left(), plot.bottom()),
             Pos2::new(plot.right(), plot.bottom()),
         ],
-        Stroke::new(1.0, alpha(theme::FAINT, 140)),
+        Stroke::new(1.0, alpha(theme::faint(), 140)),
     );
 
     if empty {
-        let g = painter.layout_no_wrap(data.empty_msg.to_owned(), theme::sans(11.0), theme::FAINT);
-        painter.galley(plot.center() - g.size() * 0.5, g, theme::FAINT);
+        let g = painter.layout_no_wrap(data.empty_msg.to_owned(), theme::sans(11.0), theme::faint());
+        painter.galley(plot.center() - g.size() * 0.5, g, theme::faint());
         return;
     }
 
@@ -532,7 +532,7 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
         if fill && points.len() >= 2 {
             let mut mesh = Mesh::default();
             for p in &points {
-                mesh.colored_vertex(*p, alpha(color, 24));
+                mesh.colored_vertex(*p, alpha(color, 34));
                 mesh.colored_vertex(Pos2::new(p.x, plot.bottom()), alpha(color, 4));
             }
             for i in 0..(points.len() - 1) {
@@ -554,18 +554,23 @@ pub fn bandwidth_chart(painter: &Painter, rect: Rect, data: &BandwidthChart<'_>)
     };
 
     for (idx, series) in up.iter().enumerate() {
-        draw_series(series, theme::UPLOAD, idx == 0, 1.4);
+        draw_series(series, theme::upload(), idx == 0, 1.5);
     }
     for (idx, series) in down.iter().enumerate() {
-        draw_series(series, theme::ACCENT, idx == 0, 1.6);
+        draw_series(series, theme::download(), idx == 0, 1.8);
     }
 
-    // Last-point marker for down
+    // Last-point markers
+    if let Some(last) = up.iter().rev().flat_map(|s| s.last()).next() {
+        if last.is_finite() {
+            let y = plot.bottom() - (*last / top_value).clamp(0.0, 1.0) * plot.height();
+            painter.circle_filled(Pos2::new(plot.right(), y), 2.5, theme::upload());
+        }
+    }
     if let Some(last) = down.iter().rev().flat_map(|s| s.last()).next() {
         if last.is_finite() {
             let y = plot.bottom() - (*last / top_value).clamp(0.0, 1.0) * plot.height();
-            let p = Pos2::new(plot.right(), y);
-            painter.circle_filled(p, 3.0, theme::ACCENT);
+            painter.circle_filled(Pos2::new(plot.right(), y), 3.0, theme::download());
         }
     }
 }
@@ -599,7 +604,7 @@ pub fn usage_bar(painter: &Painter, rect: Rect, frac: f32, color: Color32) {
     } else {
         0.0
     };
-    painter.rect_filled(rect, CornerRadius::same(1), alpha(theme::GRID, 255));
+    painter.rect_filled(rect, CornerRadius::same(1), alpha(theme::grid(), 255));
     if frac > 0.0 {
         let w = (rect.width() * frac).max(1.0);
         let fill = Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));

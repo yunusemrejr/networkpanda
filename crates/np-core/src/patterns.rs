@@ -306,23 +306,31 @@ impl PatternTracker {
             }
         }
         let sec = now.floor() as i64;
-        if let Some((last_sec, val)) = st.rate_hist.back_mut() {
-            if *last_sec == sec {
-                *val = (*val).max(rate_mbps);
+        let _ = (sec, rate_mbps); // summed group rate recorded once per second in build_patterns
+    }
+
+    fn record_group_rate(&mut self, device_ip: Ipv4Addr, owner: &str, now: f64, total_rate_mbps: f32) {
+        let key = (device_ip, owner.to_owned());
+        if let Some(st) = self.series.get_mut(&key) {
+            let sec = now.floor() as i64;
+            if let Some((last_sec, val)) = st.rate_hist.back_mut() {
+                if *last_sec == sec {
+                    *val = total_rate_mbps;
+                } else {
+                    st.rate_hist.push_back((sec, total_rate_mbps));
+                }
             } else {
-                st.rate_hist.push_back((sec, rate_mbps));
+                st.rate_hist.push_back((sec, total_rate_mbps));
             }
-        } else {
-            st.rate_hist.push_back((sec, rate_mbps));
-        }
-        while st.rate_hist.len() > 24 {
-            st.rate_hist.pop_front();
+            while st.rate_hist.len() > 24 {
+                st.rate_hist.pop_front();
+            }
         }
     }
 
     pub fn prune(&mut self, now: f64) {
         self.series.retain(|_, st| {
-            st.seen_flows.retain(|_, &mut t| now - t <= STALE_KEY_SECS);
+            st.seen_flows.retain(|_, &mut t| now - t <= STALE_KEY_SECS * 4.0);
             now - st.last_seen <= STALE_KEY_SECS
         });
     }
@@ -366,7 +374,7 @@ impl PatternTracker {
                 Some(d) => *d,
                 None => continue,
             };
-            let st = self.series.get(&(ip, owner.clone()));
+            let _st = self.series.get(&(ip, owner.clone()));
             let mut host_set: BTreeSet<String> = BTreeSet::new();
             let mut bytes = 0u64;
             let mut rate = 0.0f32;
@@ -394,9 +402,12 @@ impl PatternTracker {
                 Some(i) => i,
                 None => continue,
             };
+            self.record_group_rate(ip, &owner, now, rate);
+            let st = self.series.get(&(ip, owner.clone()));
             let (arrivals_in_win, interval_cv) = match st {
                 Some(s) => {
-                    let win: Vec<f64> = s.arrivals.iter().copied().filter(|&t| now - t <= PATTERN_WINDOW_SECS).collect();
+                    let mut win: Vec<f64> = s.arrivals.iter().copied().filter(|&t| now - t <= PATTERN_WINDOW_SECS).collect();
+                    win.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                     let cv = if win.len() >= 4 {
                         let mut gaps = Vec::with_capacity(win.len() - 1);
                         for w in win.windows(2) {
@@ -438,7 +449,7 @@ impl PatternTracker {
                 Some(h) => format!("{} (possible owner: {h})", dev.name),
                 None => dev.name.clone(),
             };
-            let (kind, sev, why, action, note) = if linked.is_some_and(|fi| fi.category == "exfil" || fi.category == "dns") {
+            let (kind, sev, why, action, note) = if linked.is_some_and(|fi| fi.category == "exfil" || fi.category == "dns" || fi.category == "beacon") {
                 let fi = linked.unwrap();
                 (
                     "risk".to_owned(),
@@ -744,5 +755,71 @@ mod tests {
         assert_eq!(e0.device_ip, ip);
         assert!(e0.summary.contains("+25 drops"));
         assert!(e0.summary.contains("10s"));
+    }
+
+    #[test]
+    fn unsorted_arrivals_and_concurrent_rates_compute_accurately() {
+        let mut tracker = PatternTracker::new();
+        let ip = Ipv4Addr::new(192, 168, 1, 55);
+        let dev = vec![DeviceContext {
+            ip,
+            name: "sensor-01".to_owned(),
+            device_type: "iot".to_owned(),
+            owner_hint: None,
+            is_local: false,
+        }];
+        // Deliberately pass flows out of chronological order; sorted gaps are all 20s -> CV ~ 0.
+        let flows = vec![
+            FlowView {
+                id: 3,
+                device_ip: ip,
+                sni_host: Some("mqtt.example.org".to_owned()),
+                first_seen: 140.0,
+                last_seen: 180.0,
+                rate_mbps: 1.5,
+                bytes: 2_000_000,
+                rhythm: "periodic".to_owned(),
+                ..Default::default()
+            },
+            FlowView {
+                id: 1,
+                device_ip: ip,
+                sni_host: Some("mqtt.example.org".to_owned()),
+                first_seen: 100.0,
+                last_seen: 180.0,
+                rate_mbps: 1.0,
+                bytes: 2_000_000,
+                rhythm: "periodic".to_owned(),
+                ..Default::default()
+            },
+            FlowView {
+                id: 4,
+                device_ip: ip,
+                sni_host: Some("mqtt.example.org".to_owned()),
+                first_seen: 160.0,
+                last_seen: 180.0,
+                rate_mbps: 0.5,
+                bytes: 2_000_000,
+                rhythm: "periodic".to_owned(),
+                ..Default::default()
+            },
+            FlowView {
+                id: 2,
+                device_ip: ip,
+                sni_host: Some("mqtt.example.org".to_owned()),
+                first_seen: 120.0,
+                last_seen: 180.0,
+                rate_mbps: 0.8,
+                bytes: 2_000_000,
+                rhythm: "periodic".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let out = tracker.build_patterns(180.0, &dev, &flows, &[], &[], "live", Some("eth0"));
+        assert_eq!(out.len(), 1);
+        let p = &out[0];
+        assert!(p.interval_cv.expect("cv") < 0.01, "expected ~0 CV, got {:?}", p.interval_cv);
+        // Trend records summed concurrent rate (1.5 + 1.0 + 0.5 + 0.8 = 3.8), not single-flow max.
+        assert!((p.trend[0] - 3.8).abs() < 0.01, "trend={:?}", p.trend);
     }
 }
